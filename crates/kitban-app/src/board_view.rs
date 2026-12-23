@@ -1,9 +1,10 @@
 use std::any::Any;
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, DragMoveEvent, SharedString, Window, div, px};
+use gpui_kit::{App, Context, DragMoveEvent, ScrollHandle, SharedString, Window, div, px};
 use kitban_core::{Card, Column, ColumnKey, ItemId, ItemKind, Placement, Workspace};
 
 const COLUMN_WIDTH: f32 = 288.;
@@ -50,6 +51,8 @@ pub struct BoardView {
     editable: bool,
     /// Whether a drop on the hovered card lands below it instead of above.
     drop_below: bool,
+    /// How far the row of columns is scrolled sideways.
+    scroll: ScrollHandle,
 }
 
 impl BoardView {
@@ -58,11 +61,18 @@ impl BoardView {
             workspace,
             editable,
             drop_below: false,
+            scroll: ScrollHandle::new(),
         }
     }
 
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
+    }
+
+    /// Replaces the projects, keeping the scroll positions.
+    pub fn set_workspace(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
+        self.workspace = workspace;
+        cx.notify();
     }
 
     fn drop_card(&mut self, item: &ItemId, placement: &Placement, cx: &mut Context<Self>) {
@@ -117,6 +127,8 @@ impl BoardView {
                     .pb_2()
                     .gap_2()
                     .overflow_y_scroll()
+                    // Otherwise a sideways scroll over the cards moves them too.
+                    .restrict_scroll_to_axis()
                     .children(cards),
             )
     }
@@ -234,15 +246,24 @@ impl Render for BoardView {
             .map(|column| self.render_column(column, cx).into_any_element())
             .collect();
 
-        h_flex()
-            .id("columns")
+        div()
+            .relative()
             .size_full()
-            .items_start()
-            .px_4()
-            .pb_4()
-            .gap_3()
-            .overflow_x_scroll()
-            .children(columns)
+            .child(
+                h_flex()
+                    .id("columns")
+                    .size_full()
+                    .items_start()
+                    .px_4()
+                    .pb_4()
+                    .gap_3()
+                    .overflow_x_scroll()
+                    // Otherwise scrolling down in a column moves the board too.
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.scroll)
+                    .children(columns),
+            )
+            .horizontal_scrollbar(&self.scroll)
     }
 }
 

@@ -1,6 +1,10 @@
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Pixels, SharedString, TestSupportExt as _, div, px};
+use gpui_kit::{
+    App, Pixels, Point, ScrollHandle, SharedString, Size, TestSupportExt as _, Window, div, point,
+    px,
+};
 use jiff::{ToSpan as _, civil::Date};
 use kitban_core::{Card, DateSpan, Timeline};
 
@@ -16,13 +20,13 @@ struct Axis {
 }
 
 impl Axis {
-    /// Covers every item and `today`.
-    fn new(timeline: &Timeline, today: Date) -> Self {
+    /// Covers every item and `today`, and at least `min_days`.
+    fn new(timeline: &Timeline, today: Date, min_days: i32) -> Self {
         let spans = || timeline.dated.iter().filter_map(|card| card.item.dates);
         let first = spans().map(|dates| dates.start).fold(today, Date::min);
         let last = spans().map(|dates| dates.end).fold(today, Date::max);
         let start = first - i64::from(first.weekday().to_monday_zero_offset()).days();
-        let days = days_between(start, last) + 1;
+        let days = (days_between(start, last) + 1).max(min_days);
         Self {
             start,
             days: (days + 6) / 7 * 7,
@@ -49,80 +53,211 @@ fn width(days: i32) -> Pixels {
     px(days as f32 * DAY_WIDTH)
 }
 
-pub fn render_timeline(timeline: &Timeline, today: Date, cx: &App) -> impl IntoElement + use<> {
-    let axis = Axis::new(timeline, today);
-    let rows = timeline.dated.len() as f32;
+/// One line of the timeline: a card, or the heading above those without dates.
+enum Row<'a> {
+    Card(&'a Card<'a>),
+    NoDates,
+}
 
-    let labels = v_flex()
-        .flex_none()
-        .w(px(LABEL_WIDTH))
-        .pt(px(AXIS_HEIGHT))
-        .children(timeline.dated.iter().map(|card| label(card, cx)));
+/// The timeline and where it is scrolled to.
+#[derive(Default)]
+pub struct TimelineView {
+    scroll: ScrollHandle,
+    /// The first day on the axis when last drawn.
+    start: Option<Date>,
+    /// Where it was put before the user scrolled.
+    opened_at: Option<Point<Pixels>>,
+}
 
-    let weeks = axis.mondays().map(|monday| {
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(axis.x(monday))
-            .pl_1()
-            .border_l_1()
-            .border_color(cx.theme().border)
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(monday.strftime("%b %-d").to_string())
-    });
-    let bars = timeline.dated.iter().enumerate().filter_map(|(row, card)| {
-        let dates = card.item.dates?;
-        Some(bar(card, dates, row, &axis, cx))
-    });
-    let chart = div()
-        .id("timeline-chart")
-        .flex_1()
-        .min_w_0()
-        .overflow_x_scroll()
-        .child(
-            div()
-                .relative()
-                .w(width(axis.days))
-                .h(px(AXIS_HEIGHT + rows * ROW_HEIGHT))
-                .children(weeks)
-                .child(
-                    div()
-                        .id("timeline-today")
-                        .test_support()
-                        .absolute()
-                        .top(px(AXIS_HEIGHT))
-                        .bottom_0()
-                        .left(axis.x(today))
-                        .w(px(DAY_WIDTH))
-                        .bg(cx.theme().drop_target),
-                )
-                .children(bars),
+impl TimelineView {
+    /// Draws the rows in view. Titles stay at the left and dates at the top
+    /// while the bars scroll both ways.
+    pub fn render(
+        &mut self,
+        timeline: &Timeline,
+        today: Date,
+        window: &Window,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let view = window.viewport_size();
+        let axis = Axis::new(timeline, today, (view.width / px(DAY_WIDTH)) as i32);
+        let mut rows: Vec<_> = timeline.dated.iter().map(Row::Card).collect();
+        if !timeline.undated.is_empty() {
+            rows.push(Row::NoDates);
+            rows.extend(timeline.undated.iter().map(Row::Card));
+        }
+        let height = px(AXIS_HEIGHT + rows.len() as f32 * ROW_HEIGHT);
+        // Unknown until first drawn, when the window is close enough.
+        let shown = match self.scroll.bounds().size {
+            size if size == Size::default() => view,
+            size => size,
+        };
+        let end = point(
+            (px(LABEL_WIDTH) + width(axis.days) - shown.width).max(px(0.)),
+            (height - shown.height).max(px(0.)),
         );
+        let offset = self.follow(timeline, &axis, today, end);
+        let first = (-offset.y / px(ROW_HEIGHT)).max(0.) as usize;
+        let count = (view.height / px(ROW_HEIGHT)) as usize + 2;
+        let visible = || rows.iter().enumerate().skip(first).take(count);
 
-    v_flex()
-        .id("timeline")
-        .size_full()
-        .px_4()
-        .pb_4()
-        .gap_4()
-        .overflow_y_scroll()
-        .child(
-            h_flex()
-                .flex_none()
-                .items_start()
-                .child(labels)
-                .child(chart),
-        )
-        .when(!timeline.undated.is_empty(), |this| {
-            this.child(
-                v_flex()
-                    .flex_none()
-                    .child(div().text_sm().font_semibold().child("No dates"))
-                    .children(timeline.undated.iter().map(|card| label(card, cx))),
+        let background = cx.theme().background;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let mondays: Vec<_> = axis.mondays().map(|day| (axis.x(day), day)).collect();
+        let lines = mondays.iter().map(|(x, _)| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(*x)
+                .border_l_1()
+                .border_color(border)
+        });
+        let bars = visible().filter_map(|(row, content)| match content {
+            Row::Card(card) => Some(bar(card, card.item.dates?, row, &axis, cx)),
+            Row::NoDates => None,
+        });
+        let labels = visible().map(|(row, content)| {
+            let line = div()
+                .absolute()
+                .top(row_top(row))
+                .left_0()
+                .w_full()
+                .h(px(ROW_HEIGHT));
+            match content {
+                Row::Card(card) => line.child(label(card, cx)),
+                Row::NoDates => line.pt_4().text_sm().font_semibold().child("No dates"),
+            }
+        });
+        let dates = mondays.iter().map(|(x, day)| {
+            div()
+                .absolute()
+                .left(*x)
+                .pl_1()
+                .child(day.strftime("%b %-d").to_string())
+        });
+
+        let sheet = div()
+            .relative()
+            .flex_none()
+            .w(px(LABEL_WIDTH) + width(axis.days))
+            .h(height)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(LABEL_WIDTH))
+                    .w(width(axis.days))
+                    .h(height)
+                    .children(lines)
+                    .child(
+                        div()
+                            .id("timeline-today")
+                            .test_support()
+                            .absolute()
+                            .top(px(AXIS_HEIGHT))
+                            .bottom_0()
+                            .left(axis.x(today))
+                            .w(px(DAY_WIDTH))
+                            .bg(cx.theme().drop_target),
+                    )
+                    .children(bars),
             )
-        })
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(-offset.x)
+                    .w(px(LABEL_WIDTH))
+                    .h(height)
+                    .bg(background)
+                    .children(labels),
+            )
+            .child(
+                div()
+                    .id("timeline-dates")
+                    .test_support()
+                    .absolute()
+                    .top(-offset.y)
+                    .left(px(LABEL_WIDTH))
+                    .w(width(axis.days))
+                    .h(px(AXIS_HEIGHT))
+                    .bg(background)
+                    .border_b_1()
+                    .border_color(border)
+                    .text_xs()
+                    .text_color(muted)
+                    .children(dates),
+            )
+            // Covers the titles and dates where they would cross.
+            .child(
+                div()
+                    .absolute()
+                    .top(-offset.y)
+                    .left(-offset.x)
+                    .w(px(LABEL_WIDTH))
+                    .h(px(AXIS_HEIGHT))
+                    .bg(background),
+            );
+
+        div()
+            .relative()
+            .size_full()
+            .pl_4()
+            .child(
+                div()
+                    .id("timeline")
+                    .test_support()
+                    .size_full()
+                    .overflow_scroll()
+                    // Otherwise the wheel alone could move it sideways.
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.scroll)
+                    .child(sheet),
+            )
+            .scrollbar(&self.scroll, ScrollbarAxis::Both)
+    }
+
+    /// Shows the first unfinished item and the week before today, until the
+    /// user scrolls. From then on it keeps the same dates in view when a project
+    /// that loads later moves the start of the axis.
+    ///
+    /// `end` is as far as the content scrolls.
+    fn follow(
+        &mut self,
+        timeline: &Timeline,
+        axis: &Axis,
+        today: Date,
+        end: Point<Pixels>,
+    ) -> Point<Pixels> {
+        let mut offset = self.scroll.offset();
+        let untouched = self.opened_at.is_none_or(|at| offset == at);
+        let start = self.start.replace(axis.start);
+        if untouched {
+            let row = timeline
+                .dated
+                .iter()
+                .position(|card| card.item.dates.is_some_and(|dates| dates.end >= today))
+                .unwrap_or(0);
+            let week_ago = axis.x(today - 7.days()).max(px(0.));
+            // The titles and dates are placed by this offset, so it must not
+            // run past the end of a short timeline.
+            offset = point(
+                (-week_ago).max(-end.x),
+                px(row as f32 * -ROW_HEIGHT).max(-end.y),
+            );
+            self.opened_at = Some(offset);
+        } else if let Some(start) = start {
+            offset.x = (offset.x - axis.x(start)).min(px(0.));
+        }
+        self.scroll.set_offset(offset);
+        offset
+    }
+}
+
+fn row_top(row: usize) -> Pixels {
+    px(AXIS_HEIGHT + row as f32 * ROW_HEIGHT)
 }
 
 fn label(card: &Card, cx: &App) -> impl IntoElement + use<> {
@@ -155,7 +290,7 @@ fn bar(
         .id(id)
         .test_support()
         .absolute()
-        .top(px(AXIS_HEIGHT + row as f32 * ROW_HEIGHT + 12.))
+        .top(row_top(row) + px(12.))
         .left(axis.x(dates.start))
         .w(width(days))
         .h(px(ROW_HEIGHT - 24.))
