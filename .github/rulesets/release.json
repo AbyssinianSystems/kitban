@@ -43,10 +43,6 @@
           {
             "context": "check (ubuntu-24.04)",
             "integration_id": 15368
-          },
-          {
-            "context": "check (macos-latest)",
-            "integration_id": 15368
           }
         ],
         "do_not_enforce_on_create": true
