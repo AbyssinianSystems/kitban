@@ -75,6 +75,11 @@ impl BoardView {
         cx.notify();
     }
 
+    pub fn set_column(&mut self, status: &str, column: &str, cx: &mut Context<Self>) {
+        self.workspace.columns.set(status, column);
+        cx.notify();
+    }
+
     fn drop_card(&mut self, item: &ItemId, placement: &Placement, cx: &mut Context<Self>) {
         if self.workspace.move_item(item, placement).is_some() {
             cx.notify();
@@ -150,10 +155,12 @@ impl BoardView {
             ItemKind::Issue => "Issue",
             ItemKind::PullRequest => "Pull request",
         };
-        let detail = match &item.reference {
-            Some(reference) => format!("{kind} · {reference}"),
-            None => kind.to_string(),
-        };
+        let detail = [
+            Some(kind),
+            item.reference.as_deref(),
+            card.status_unlike(column),
+        ];
+        let detail = detail.into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let dragged = DraggedCard {
             id: id.clone(),
             title: item.title.clone().into(),

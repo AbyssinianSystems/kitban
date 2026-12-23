@@ -9,7 +9,7 @@ use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, WindowHandle, px, size};
 use jiff::civil::date;
-use kitban_app::Session;
+use kitban_app::{Session, SettingsFile};
 use serde_json::{Value, json};
 use stand_in::{StandIn, stand_in};
 
@@ -61,10 +61,18 @@ fn project() -> Value {
 }
 
 fn open(cx: &mut TestAppContext, server: &StandIn) -> WindowHandle<Root> {
+    open_with(cx, server, None)
+}
+
+fn open_with(
+    cx: &mut TestAppContext,
+    server: &StandIn,
+    settings: Option<SettingsFile>,
+) -> WindowHandle<Root> {
     cx.update(gpui_kit::init);
     let github = server.github.clone();
     let window = cx.open_window(size(px(1280.), px(720.)), |window, cx| {
-        let session = cx.new(|cx| Session::new(github, date(2027, 3, 10), cx));
+        let session = cx.new(|cx| Session::new(github, settings, date(2027, 3, 10), cx));
         Root::new(session, window, cx)
     });
     cx.run_until_parked();
@@ -170,5 +178,43 @@ fn a_project_that_fails_does_not_hold_back_the_others(cx: &mut TestAppContext) {
     click(cx, window, "project-P2");
     click(cx, window, "open-projects");
     assert!(shows(cx, window, "card-draft"));
-    assert!(shows(cx, window, "failed-projects"));
+    assert!(shows(cx, window, "problems"));
+}
+
+#[gpui_kit::test]
+fn a_status_sent_to_another_column_stays_there_after_a_restart(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let settings = SettingsFile::new(folder.path().join("kitban/settings.json"));
+    let server = stand_in(vec![]);
+
+    let window = open_with(cx, &server, Some(settings.clone()));
+    click(cx, window, "sample");
+    assert!(shows(cx, window, "column-In review"));
+    click(cx, window, "show-columns");
+    click(cx, window, "column-for-In review");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // Todo, In progress, In review, Done.
+        window.within("popup-menu").click(1usize, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    click(cx, window, "show-board");
+    assert!(!shows(cx, window, "column-In review"));
+
+    let window = open_with(cx, &server, Some(settings));
+    click(cx, window, "sample");
+    assert!(shows(cx, window, "column-In progress"));
+    assert!(!shows(cx, window, "column-In review"));
+}
+
+#[gpui_kit::test]
+fn unreadable_settings_are_reported_and_left_alone(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    std::fs::write(&path, "{ oops").unwrap();
+    let window = open_with(cx, &stand_in(vec![]), Some(SettingsFile::new(&path)));
+    click(cx, window, "sample");
+    assert!(shows(cx, window, "problems"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ oops");
 }

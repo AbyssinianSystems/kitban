@@ -12,13 +12,14 @@ use gpui_kit::{
     div, px,
 };
 use jiff::{Timestamp, civil::Date};
-use kitban_core::Workspace;
+use kitban_core::{ColumnMap, Workspace};
 use kitban_github::{
     Access, DeviceCode, Error, GitHub, LoadedProject, Poll, ProjectList, ProjectSummary, Token,
 };
 
 use crate::board_view::BoardView;
 use crate::sample::sample_workspace;
+use crate::settings::SettingsFile;
 use crate::shell::{Progress, Shell, ShellEvent, Source};
 
 /// Where the sign-in is kept in the system's credential store. Not GitHub's own
@@ -31,6 +32,11 @@ const LOADERS: usize = 6;
 /// The window's content, from sign-in to open projects.
 pub struct Session {
     github: GitHub,
+    /// Where the column map is kept. Without one it lasts until Kitban closes.
+    settings: Option<SettingsFile>,
+    columns: ColumnMap,
+    /// Why the settings could not be read or kept.
+    settings_error: Option<SharedString>,
     today: Date,
     token: Option<Token>,
     stage: Stage,
@@ -58,9 +64,25 @@ enum Stage {
 }
 
 impl Session {
-    pub fn new(github: GitHub, today: Date, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        github: GitHub,
+        settings: Option<SettingsFile>,
+        today: Date,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let loaded = settings.as_ref().map(SettingsFile::load).transpose();
+        let (columns, settings_error) = match loaded {
+            Ok(columns) => (columns.unwrap_or_default(), None),
+            Err(error) => {
+                let problem = format!("Your column settings could not be read: {error}");
+                (ColumnMap::default(), Some(problem.into()))
+            }
+        };
         let mut session = Self {
             github,
+            settings,
+            columns,
+            settings_error,
             today,
             token: None,
             stage: Stage::Working("Checking your sign-in"),
@@ -173,7 +195,7 @@ impl Session {
             Some(shell) => shell.clone(),
             None => {
                 let shell = self.new_shell(
-                    Workspace { projects: vec![] },
+                    Workspace::default(),
                     Source::GitHub(Progress::default()),
                     cx,
                 );
@@ -257,6 +279,7 @@ impl Session {
                 .iter()
                 .map(|loaded| loaded.project.clone())
                 .collect(),
+            columns: self.columns.clone(),
         };
         let progress = Progress {
             loading: self.loading,
@@ -269,23 +292,43 @@ impl Session {
 
     fn new_shell(
         &self,
-        workspace: Workspace,
+        mut workspace: Workspace,
         source: Source,
         cx: &mut Context<Self>,
     ) -> Entity<Shell> {
+        workspace.columns = self.columns.clone();
         let today = self.today;
         let board = cx.new(|_| BoardView::new(workspace, source == Source::Sample));
         let shell = cx.new(|_| Shell::new(board, source, today));
-        cx.subscribe(&shell, |this, _, event, cx| match event {
+        shell.update(cx, |shell, cx| {
+            shell.set_settings_error(self.settings_error.clone(), cx);
+        });
+        cx.subscribe(&shell, |this, shell, event, cx| match event {
             ShellEvent::ChooseProjects if this.token.is_none() => {
                 this.show(Stage::SignedOut(None), cx);
             }
             ShellEvent::ChooseProjects => this.list_projects(cx),
             ShellEvent::Refresh => this.open_projects(cx),
             ShellEvent::ShowPrivateItems => this.sign_in(Access::PrivateItems, cx),
+            ShellEvent::ColumnsChanged => this.keep_columns(&shell, cx),
         })
         .detach();
         shell
+    }
+
+    /// Takes over the column map the user changed in `shell` and saves it.
+    fn keep_columns(&mut self, shell: &Entity<Shell>, cx: &mut Context<Self>) {
+        self.columns = shell.read(cx).workspace(cx).columns.clone();
+        let saved = self
+            .settings
+            .as_ref()
+            .map_or(Ok(()), |settings| settings.save(&self.columns));
+        self.settings_error = saved
+            .err()
+            .map(|error| format!("Your column settings were not saved: {error}").into());
+        shell.update(cx, |shell, cx| {
+            shell.set_settings_error(self.settings_error.clone(), cx);
+        });
     }
 
     /// Runs a blocking GitHub call off the UI thread, with a fresh token.

@@ -52,6 +52,7 @@ mod tests {
                 project("one", &[("late", Some((20, 25))), ("someday", None)]),
                 project("two", &[("long", Some((5, 30))), ("short", Some((5, 6)))]),
             ],
+            ..Workspace::default()
         };
         let timeline = workspace.timeline();
         let ids = |cards: &[crate::Card]| -> Vec<String> {

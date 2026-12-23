@@ -3,17 +3,22 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, EventEmitter, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{
+    App, Context, Entity, EventEmitter, SharedString, TestSupportExt as _, Window, div,
+};
 use jiff::civil::Date;
 use kitban_core::Workspace;
 
 use crate::board_view::BoardView;
+use crate::columns_view;
 use crate::timeline_view::TimelineView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Board,
     Timeline,
+    /// The setting for which column each status goes in.
+    Columns,
 }
 
 /// Where the open projects came from.
@@ -42,6 +47,8 @@ pub enum ShellEvent {
     ChooseProjects,
     Refresh,
     ShowPrivateItems,
+    /// The user changed which column a status goes in.
+    ColumnsChanged,
 }
 
 /// The open projects: the header and whichever screen is open.
@@ -51,6 +58,8 @@ pub struct Shell {
     today: Date,
     screen: Screen,
     timeline: TimelineView,
+    /// Why settings could not be read or kept, in words for the user.
+    settings_error: Option<SharedString>,
 }
 
 impl Shell {
@@ -61,6 +70,7 @@ impl Shell {
             today,
             screen: Screen::Board,
             timeline: TimelineView::default(),
+            settings_error: None,
         }
     }
 
@@ -69,6 +79,22 @@ impl Shell {
         self.source = Source::GitHub(progress);
         self.board
             .update(cx, |board, cx| board.set_workspace(workspace, cx));
+        cx.notify();
+    }
+
+    pub fn workspace<'a>(&self, cx: &'a App) -> &'a Workspace {
+        self.board.read(cx).workspace()
+    }
+
+    pub fn set_settings_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
+        self.settings_error = error;
+        cx.notify();
+    }
+
+    pub(crate) fn set_column(&mut self, status: &str, column: &str, cx: &mut Context<Self>) {
+        self.board
+            .update(cx, |board, cx| board.set_column(status, column, cx));
+        cx.emit(ShellEvent::ColumnsChanged);
         cx.notify();
     }
 
@@ -143,16 +169,18 @@ impl Shell {
                 )
             }
         };
-        bar.child(self.action("choose", "Choose projects", ShellEvent::ChooseProjects, cx))
+        bar.child(self.tab("show-columns", "Columns", Screen::Columns, cx))
+            .child(self.action("choose", "Choose projects", ShellEvent::ChooseProjects, cx))
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let failed = match &self.source {
+        let mut failed = match &self.source {
             Source::Sample => vec![],
             Source::GitHub(progress) => progress.failed.clone(),
         };
+        failed.extend(self.settings_error.clone());
         let content = match self.screen {
             Screen::Board => self.board.clone().into_any_element(),
             Screen::Timeline => {
@@ -161,6 +189,7 @@ impl Render for Shell {
                     .render(&timeline, self.today, window, cx)
                     .into_any_element()
             }
+            Screen::Columns => columns_view::render(self.workspace(cx), cx).into_any_element(),
         };
         v_flex()
             .size_full()
@@ -184,7 +213,7 @@ impl Render for Shell {
             .when(!failed.is_empty(), |this| {
                 this.child(
                     v_flex()
-                        .id("failed-projects")
+                        .id("problems")
                         .test_support()
                         .flex_none()
                         .px_4()

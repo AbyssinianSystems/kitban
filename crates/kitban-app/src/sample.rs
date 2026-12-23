@@ -106,6 +106,7 @@ pub fn sample_workspace(today: Date) -> Workspace {
                 ],
             ),
         ],
+        ..Workspace::default()
     }
 }
 
