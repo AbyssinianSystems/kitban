@@ -4146,6 +4146,7 @@ name = "kitban-core"
 version = "0.1.0"
 dependencies = [
  "jiff 0.2.46",
+ "serde",
 ]
 
 [[package]]

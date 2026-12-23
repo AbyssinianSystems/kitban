@@ -1,6 +1,7 @@
 use graphql_client::GraphQLQuery;
-use jiff::civil::Date;
+use jiff::{Timestamp, civil::Date};
 use kitban_core::{Item, ItemId, ItemKind, Project, ProjectId, Status, StatusId};
+use serde::{Deserialize, Serialize};
 
 use crate::client::Answer;
 use crate::dates::ItemDates;
@@ -20,7 +21,7 @@ struct ListProjects;
 )]
 struct LoadProject;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ProjectSummary {
     pub id: ProjectId,
     pub title: String,
@@ -37,11 +38,12 @@ pub struct ProjectList {
     pub warnings: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct LoadedProject {
     pub project: Project,
     /// Items GitHub withheld because this sign-in may not see them.
     pub hidden_items: usize,
+    pub loaded_at: Timestamp,
 }
 
 impl GitHub {
@@ -143,6 +145,7 @@ impl GitHub {
         Ok(LoadedProject {
             project,
             hidden_items,
+            loaded_at: Timestamp::now(),
         })
     }
 }
