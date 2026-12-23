@@ -6,7 +6,9 @@
 
 A desktop app for GitHub Projects, written in Rust with [GPUI Kit](https://github.com/longbridge/gpui-kit).
 
-Early prototype: it shows sample cards from two made-up projects on one board, which you can drag around, and on one timeline. It does not connect to GitHub yet, and changes are not saved.
+Early prototype: sign in with GitHub, choose projects, and see their items on one board and one timeline. It is read-only for now. Without signing in you can look around with sample data.
+
+Kitban first asks GitHub to read your projects and organizations. Items from private repositories stay hidden until you choose "Show private items", because GitHub has no read-only permission for those: granting it gives full access to your private repositories. The sign-in is kept in your system's credential store.
 
 ## Run
 
@@ -24,6 +26,7 @@ sudo apt install gcc g++ clang libfontconfig-dev libwayland-dev \
 ## Layout
 
 - `crates/kitban-core`: projects, and the board and timeline that combine them, with no UI or network dependency
+- `crates/kitban-github`: signs in to GitHub and loads projects; `graphql/schema.graphql` is GitHub's published schema
 - `crates/kitban-app`: the desktop app
 - `assets/icon`: the application icon. `kitban-small.svg` is redrawn for 16 and 24 px
 

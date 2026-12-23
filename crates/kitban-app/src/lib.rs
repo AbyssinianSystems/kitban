@@ -2,9 +2,11 @@ extern crate gpui_kit as gpui;
 
 mod board_view;
 mod sample;
+mod session;
 mod shell;
 mod timeline_view;
 
 pub use board_view::BoardView;
 pub use sample::sample_workspace;
-pub use shell::{Screen, Shell};
+pub use session::Session;
+pub use shell::{Screen, Shell, Source};

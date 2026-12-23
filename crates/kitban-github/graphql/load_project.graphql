@@ -1,0 +1,64 @@
+query LoadProject($id: ID!, $after: String) {
+  node(id: $id) {
+    __typename
+    ... on ProjectV2 {
+      id
+      title
+      field(name: "Status") {
+        __typename
+        ... on ProjectV2SingleSelectField {
+          options { id name }
+        }
+      }
+      items(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          status: fieldValueByName(name: "Status") {
+            __typename
+            ... on ProjectV2ItemFieldSingleSelectValue { optionId }
+          }
+          fieldValues(first: 50) {
+            nodes {
+              __typename
+              ... on ProjectV2ItemFieldDateValue {
+                date
+                field {
+                  __typename
+                  ... on ProjectV2Field { name }
+                }
+              }
+              ... on ProjectV2ItemFieldIterationValue { startDate duration }
+            }
+          }
+          content {
+            __typename
+            ... on DraftIssue { title }
+            ... on Issue {
+              title
+              number
+              repository { nameWithOwner }
+              issueFieldValues(first: 25) {
+                nodes {
+                  __typename
+                  ... on IssueFieldDateValue {
+                    value
+                    field {
+                      __typename
+                      ... on IssueFieldDate { name }
+                    }
+                  }
+                }
+              }
+            }
+            ... on PullRequest {
+              title
+              number
+              repository { nameWithOwner }
+            }
+          }
+        }
+      }
+    }
+  }
+}

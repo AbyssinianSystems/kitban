@@ -3,7 +3,11 @@
 
 use gpui_kit::{AppContext, TaskExt, TitlebarOptions, WindowOptions};
 use jiff::Zoned;
-use kitban_app::{BoardView, Shell, sample_workspace};
+use kitban_app::Session;
+use kitban_github::GitHub;
+
+/// Kitban's OAuth App on GitHub. Public by design: device sign-in has no secret.
+const CLIENT_ID: &str = "Ov23li3puwuO7zeOroRe";
 
 fn main() {
     gpui_kit::application()
@@ -18,9 +22,8 @@ fn main() {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |_, cx| {
-                let today = Zoned::now().date();
-                let board = cx.new(|_| BoardView::new(sample_workspace(today)));
-                cx.new(|_| Shell::new(board, today))
+                let github = GitHub::new(CLIENT_ID);
+                cx.new(|cx| Session::new(github, Zoned::now().date(), cx))
             })
             .detach_and_log_err(cx);
         });

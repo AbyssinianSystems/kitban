@@ -45,14 +45,18 @@ impl Render for DraggedCard {
 
 pub struct BoardView {
     workspace: Workspace,
+    /// Whether cards can be dragged. Moves are not sent to GitHub yet, so only
+    /// sample data allows it.
+    editable: bool,
     /// Whether a drop on the hovered card lands below it instead of above.
     drop_below: bool,
 }
 
 impl BoardView {
-    pub fn new(workspace: Workspace) -> Self {
+    pub fn new(workspace: Workspace, editable: bool) -> Self {
         Self {
             workspace,
+            editable,
             drop_below: false,
         }
     }
@@ -155,8 +159,10 @@ impl BoardView {
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
-            .cursor_grab()
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .when(self.editable, |this| {
+                this.cursor_grab()
+                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            })
             .can_drop(accepted_by(column))
             // Every card hears every move, so only the one under the pointer
             // decides which side the drop lands on.
