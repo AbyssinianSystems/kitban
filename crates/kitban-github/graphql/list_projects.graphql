@@ -1,0 +1,19 @@
+query ListProjects {
+  viewer {
+    login
+    projectsV2(first: 100) {
+      pageInfo { hasNextPage }
+      nodes { id title closed }
+    }
+    organizations(first: 50) {
+      pageInfo { hasNextPage }
+      nodes {
+        login
+        projectsV2(first: 100) {
+          pageInfo { hasNextPage }
+          nodes { id title closed }
+        }
+      }
+    }
+  }
+}

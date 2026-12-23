@@ -4,7 +4,7 @@ use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, px, size};
 use jiff::civil::date;
-use kitban_app::{BoardView, Screen, Shell, sample_workspace};
+use kitban_app::{BoardView, Screen, Shell, Source, sample_workspace};
 
 #[gpui_kit::test]
 fn bars_line_up_with_their_dates_across_projects(cx: &mut TestAppContext) {
@@ -12,8 +12,8 @@ fn bars_line_up_with_their_dates_across_projects(cx: &mut TestAppContext) {
     let today = date(2027, 3, 10);
     let mut shell = None;
     let window = cx.open_window(size(px(1280.), px(720.)), |window, cx| {
-        let board = cx.new(|_| BoardView::new(sample_workspace(today)));
-        let view = cx.new(|_| Shell::new(board, today));
+        let board = cx.new(|_| BoardView::new(sample_workspace(today), true));
+        let view = cx.new(|_| Shell::new(board, Source::Sample, today));
         shell = Some(view.clone());
         Root::new(view, window, cx)
     });
