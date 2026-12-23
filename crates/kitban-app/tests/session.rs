@@ -23,10 +23,18 @@ fn code() -> Value {
 }
 
 fn projects() -> Value {
+    projects_named(&["P1"])
+}
+
+fn projects_named(ids: &[&str]) -> Value {
+    let projects: Vec<_> = ids
+        .iter()
+        .map(|id| json!({"id": id, "title": id, "closed": false}))
+        .collect();
     let connection = |nodes: Value| json!({"pageInfo": {"hasNextPage": false}, "nodes": nodes});
     json!({"data": {"viewer": {
         "login": "me",
-        "projectsV2": connection(json!([{"id": "P1", "title": "Plan", "closed": false}])),
+        "projectsV2": connection(json!(projects)),
         "organizations": connection(json!([])),
     }}})
 }
@@ -142,4 +150,25 @@ fn an_outage_offers_another_try_without_signing_out(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click(cx, window, "retry");
     assert!(shows(cx, window, "open-projects"));
+}
+
+#[gpui_kit::test]
+fn a_project_that_fails_does_not_hold_back_the_others(cx: &mut TestAppContext) {
+    let server = stand_in(vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-1"})),
+        (200, "", projects_named(&["P1", "P2"])),
+        // Projects load alongside each other, so either may get the failure.
+        (200, "", project()),
+        (502, "", json!({})),
+    ]);
+    let window = open(cx, &server);
+    click(cx, window, "sign-in");
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    click(cx, window, "project-P1");
+    click(cx, window, "project-P2");
+    click(cx, window, "open-projects");
+    assert!(shows(cx, window, "card-draft"));
+    assert!(shows(cx, window, "failed-projects"));
 }

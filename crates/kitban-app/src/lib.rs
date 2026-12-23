@@ -9,4 +9,4 @@ mod timeline_view;
 pub use board_view::BoardView;
 pub use sample::sample_workspace;
 pub use session::Session;
-pub use shell::{Screen, Shell, Source};
+pub use shell::{Progress, Screen, Shell, Source};

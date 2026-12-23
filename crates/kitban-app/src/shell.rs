@@ -1,11 +1,14 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, StyledExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, EventEmitter, SharedString, Window, div};
+use gpui_kit::{Context, Entity, EventEmitter, SharedString, TestSupportExt as _, Window, div};
 use jiff::civil::Date;
+use kitban_core::Workspace;
 
 use crate::board_view::BoardView;
-use crate::timeline_view::render_timeline;
+use crate::timeline_view::TimelineView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -14,15 +17,23 @@ pub enum Screen {
 }
 
 /// Where the open projects came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Sample,
-    GitHub {
-        /// Items GitHub withheld from this sign-in.
-        hidden_items: usize,
-        /// Whether it may already see private items, so asking again is no use.
-        sees_private_items: bool,
-    },
+    GitHub(Progress),
+}
+
+/// How loading projects from GitHub is going.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// Projects still on their way.
+    pub loading: usize,
+    /// Projects that did not load, and why, in words for the user.
+    pub failed: Vec<SharedString>,
+    /// Items GitHub withheld from this sign-in.
+    pub hidden_items: usize,
+    /// Whether it may already see private items, so asking again is no use.
+    pub sees_private_items: bool,
 }
 
 /// What the header asks the session to do.
@@ -39,6 +50,7 @@ pub struct Shell {
     source: Source,
     today: Date,
     screen: Screen,
+    timeline: TimelineView,
 }
 
 impl Shell {
@@ -48,7 +60,16 @@ impl Shell {
             source,
             today,
             screen: Screen::Board,
+            timeline: TimelineView::default(),
         }
+    }
+
+    /// Shows what has loaded so far, keeping the open screen.
+    pub fn update(&mut self, workspace: Workspace, progress: Progress, cx: &mut Context<Self>) {
+        self.source = Source::GitHub(progress);
+        self.board
+            .update(cx, |board, cx| board.set_workspace(workspace, cx));
+        cx.notify();
     }
 
     pub fn screen(&self) -> Screen {
@@ -91,21 +112,24 @@ impl Shell {
 
     fn actions(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let bar = h_flex().gap_1();
-        let bar = match self.source {
+        let bar = match &self.source {
             Source::Sample => bar,
-            Source::GitHub {
-                hidden_items,
-                sees_private_items,
-            } => bar
-                .when(hidden_items > 0, |bar| {
-                    bar.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{hidden_items} hidden by GitHub")),
-                    )
+            Source::GitHub(progress) => {
+                let note = |text: String| {
+                    div()
+                        .px_2()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text)
+                };
+                let hidden = progress.hidden_items;
+                bar.when(progress.loading > 0, |bar| {
+                    bar.child(note(format!("Loading {} more", progress.loading)))
                 })
-                .when(hidden_items > 0 && !sees_private_items, |bar| {
+                .when(hidden > 0, |bar| {
+                    bar.child(note(format!("{hidden} hidden by GitHub")))
+                })
+                .when(hidden > 0 && !progress.sees_private_items, |bar| {
                     bar.child(self.action(
                         "show-private",
                         "Show private items",
@@ -113,19 +137,29 @@ impl Shell {
                         cx,
                     ))
                 })
-                .child(self.action("refresh", "Refresh", ShellEvent::Refresh, cx)),
+                .child(
+                    self.action("refresh", "Refresh", ShellEvent::Refresh, cx)
+                        .disabled(progress.loading > 0),
+                )
+            }
         };
         bar.child(self.action("choose", "Choose projects", ShellEvent::ChooseProjects, cx))
     }
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let failed = match &self.source {
+            Source::Sample => vec![],
+            Source::GitHub(progress) => progress.failed.clone(),
+        };
         let content = match self.screen {
             Screen::Board => self.board.clone().into_any_element(),
             Screen::Timeline => {
                 let timeline = self.board.read(cx).workspace().timeline();
-                render_timeline(&timeline, self.today, cx).into_any_element()
+                self.timeline
+                    .render(&timeline, self.today, window, cx)
+                    .into_any_element()
             }
         };
         v_flex()
@@ -147,6 +181,19 @@ impl Render for Shell {
                     .child(div().flex_1())
                     .child(self.actions(cx)),
             )
+            .when(!failed.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .id("failed-projects")
+                        .test_support()
+                        .flex_none()
+                        .px_4()
+                        .pb_2()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .children(failed),
+                )
+            })
             .child(div().flex_1().min_h_0().w_full().child(content))
     }
 }

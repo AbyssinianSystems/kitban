@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -5,20 +8,25 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AsyncApp, ClipboardItem, Context, Entity, SharedString, Subscription, Task,
-    WeakEntity, Window, div, px,
+    AnyElement, AsyncApp, ClipboardItem, Context, Entity, SharedString, Task, WeakEntity, Window,
+    div, px,
 };
 use jiff::{Timestamp, civil::Date};
-use kitban_core::{ProjectId, Workspace};
-use kitban_github::{Access, DeviceCode, Error, GitHub, LoadedProject, Poll, ProjectList, Token};
+use kitban_core::Workspace;
+use kitban_github::{
+    Access, DeviceCode, Error, GitHub, LoadedProject, Poll, ProjectList, ProjectSummary, Token,
+};
 
 use crate::board_view::BoardView;
 use crate::sample::sample_workspace;
-use crate::shell::{Shell, ShellEvent, Source};
+use crate::shell::{Progress, Shell, ShellEvent, Source};
 
 /// Where the sign-in is kept in the system's credential store. Not GitHub's own
 /// address, so it cannot collide with what Git or other tools store.
 const CREDENTIAL: &str = "https://github.com/AbyssinianSystems/kitban";
+
+/// How many projects load at the same time.
+const LOADERS: usize = 6;
 
 /// The window's content, from sign-in to open projects.
 pub struct Session {
@@ -26,10 +34,18 @@ pub struct Session {
     today: Date,
     token: Option<Token>,
     stage: Stage,
-    /// The projects to open again on refresh.
-    chosen: Vec<ProjectId>,
+    chosen: Vec<ProjectSummary>,
+    /// The chosen projects that have loaded, kept on screen while they reload.
+    loaded: Vec<LoadedProject>,
+    /// How many projects are still loading.
+    loading: usize,
+    failed: Vec<SharedString>,
+    /// Shows `loaded`. Kept so that a refresh stays on the same screen.
+    shell: Option<Entity<Shell>>,
     /// The work in progress. Replacing it cancels what ran before.
     task: Task<()>,
+    /// Loads projects alongside each other. Clearing it cancels them.
+    loaders: Vec<Task<()>>,
 }
 
 enum Stage {
@@ -37,10 +53,7 @@ enum Stage {
     SignedOut(Option<SharedString>),
     Approving(DeviceCode, Access),
     Choosing(ProjectList),
-    Open {
-        shell: Entity<Shell>,
-        _events: Subscription,
-    },
+    Open(Entity<Shell>),
     Failed(SharedString),
 }
 
@@ -52,7 +65,12 @@ impl Session {
             token: None,
             stage: Stage::Working("Checking your sign-in"),
             chosen: vec![],
+            loaded: vec![],
+            loading: 0,
+            failed: vec![],
+            shell: None,
             task: Task::ready(()),
+            loaders: vec![],
         };
         session.restore(cx);
         session
@@ -85,6 +103,7 @@ impl Session {
     }
 
     fn sign_in(&mut self, access: Access, cx: &mut Context<Self>) {
+        self.loaders.clear();
         self.show(Stage::Working("Asking GitHub for a code"), cx);
         let github = self.github.clone();
         self.task = cx.spawn(async move |this, cx| {
@@ -118,66 +137,155 @@ impl Session {
         cx.delete_credentials(CREDENTIAL).detach_and_log_err(cx);
         self.token = None;
         self.chosen.clear();
+        self.loaded.clear();
+        self.loaders.clear();
+        self.shell = None;
         self.task = Task::ready(());
         self.show(Stage::SignedOut(reason), cx);
     }
 
     fn list_projects(&mut self, cx: &mut Context<Self>) {
+        self.loaders.clear();
         self.show(Stage::Working("Finding your projects"), cx);
         self.request(
             |github, token| github.list_projects(token),
             |this, list: ProjectList, cx| {
                 // A project closed since would otherwise stay chosen but unseen.
-                this.chosen
-                    .retain(|id| list.projects.iter().any(|project| project.id == *id));
+                this.chosen.retain(|chosen| list.projects.contains(chosen));
                 this.show(Stage::Choosing(list), cx);
             },
             cx,
         );
     }
 
+    /// Opens the chosen projects at once and fills them in as they load.
     fn open_projects(&mut self, cx: &mut Context<Self>) {
-        self.show(Stage::Working("Loading your projects"), cx);
-        let chosen = self.chosen.clone();
-        self.request(
-            move |github, token| {
-                chosen
-                    .iter()
-                    .map(|id| github.load_project(token, id))
-                    .collect::<Result<Vec<_>, _>>()
-            },
-            |this, loaded: Vec<LoadedProject>, cx| {
-                let hidden_items = loaded.iter().map(|project| project.hidden_items).sum();
-                let projects = loaded.into_iter().map(|loaded| loaded.project).collect();
-                let source = Source::GitHub {
-                    hidden_items,
-                    sees_private_items: this.token.as_ref().is_some_and(Token::sees_private_items),
-                };
-                this.open(Workspace { projects }, source, cx);
-            },
-            cx,
-        );
+        self.loaders.clear();
+        self.failed.clear();
+        self.loading = self.chosen.len();
+        self.loaded.retain(|loaded| {
+            self.chosen
+                .iter()
+                .any(|chosen| chosen.id == loaded.project.id)
+        });
+
+        let shell = match &self.shell {
+            Some(shell) => shell.clone(),
+            None => {
+                let shell = self.new_shell(
+                    Workspace { projects: vec![] },
+                    Source::GitHub(Progress::default()),
+                    cx,
+                );
+                self.shell.insert(shell).clone()
+            }
+        };
+        self.show(Stage::Open(shell), cx);
+        self.show_loaded(cx);
+
+        // Refreshes the token once, before the loaders share it.
+        self.request(|_, _| Ok(()), |this, (), cx| this.start_loaders(cx), cx);
     }
 
-    fn open(&mut self, workspace: Workspace, source: Source, cx: &mut Context<Self>) {
+    fn start_loaders(&mut self, cx: &mut Context<Self>) {
+        let queue = Rc::new(RefCell::new(VecDeque::from(self.chosen.clone())));
+        self.loaders = (0..LOADERS)
+            .map(|_| {
+                let queue = queue.clone();
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        let next = queue.borrow_mut().pop_front();
+                        let Some(project) = next else { break };
+                        let Ok(Some(load)) = this.update(cx, |this, cx| this.load(&project, cx))
+                        else {
+                            break;
+                        };
+                        let result = load.await;
+                        this.update(cx, |this, cx| this.finish_loading(&project, result, cx))
+                            .ok();
+                    }
+                })
+            })
+            .collect();
+    }
+
+    fn load(
+        &self,
+        project: &ProjectSummary,
+        cx: &Context<Self>,
+    ) -> Option<Task<Result<LoadedProject, Error>>> {
+        let token = self.token.clone()?;
+        let github = self.github.clone();
+        let id = project.id.clone();
+        Some(cx.background_spawn(async move { github.load_project(&token, &id) }))
+    }
+
+    fn finish_loading(
+        &mut self,
+        project: &ProjectSummary,
+        result: Result<LoadedProject, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading -= 1;
+        match result {
+            Ok(loaded) => {
+                self.loaded
+                    .retain(|earlier| earlier.project.id != project.id);
+                self.loaded.push(loaded);
+                // In the order chosen, so arrival does not decide the layout.
+                self.loaded.sort_by_key(|loaded| {
+                    self.chosen
+                        .iter()
+                        .position(|chosen| chosen.id == loaded.project.id)
+                });
+            }
+            Err(error @ Error::Unauthorized) => {
+                return self.sign_out(Some(sign_in_again(&error)), cx);
+            }
+            Err(error) => self
+                .failed
+                .push(format!("{} did not load: {error}", project.title).into()),
+        }
+        self.show_loaded(cx);
+    }
+
+    fn show_loaded(&self, cx: &mut Context<Self>) {
+        let Some(shell) = &self.shell else { return };
+        let workspace = Workspace {
+            projects: self
+                .loaded
+                .iter()
+                .map(|loaded| loaded.project.clone())
+                .collect(),
+        };
+        let progress = Progress {
+            loading: self.loading,
+            failed: self.failed.clone(),
+            hidden_items: self.loaded.iter().map(|loaded| loaded.hidden_items).sum(),
+            sees_private_items: self.token.as_ref().is_some_and(Token::sees_private_items),
+        };
+        shell.update(cx, |shell, cx| shell.update(workspace, progress, cx));
+    }
+
+    fn new_shell(
+        &self,
+        workspace: Workspace,
+        source: Source,
+        cx: &mut Context<Self>,
+    ) -> Entity<Shell> {
         let today = self.today;
         let board = cx.new(|_| BoardView::new(workspace, source == Source::Sample));
         let shell = cx.new(|_| Shell::new(board, source, today));
-        let events = cx.subscribe(&shell, |this, _, event, cx| match event {
+        cx.subscribe(&shell, |this, _, event, cx| match event {
             ShellEvent::ChooseProjects if this.token.is_none() => {
                 this.show(Stage::SignedOut(None), cx);
             }
             ShellEvent::ChooseProjects => this.list_projects(cx),
             ShellEvent::Refresh => this.open_projects(cx),
             ShellEvent::ShowPrivateItems => this.sign_in(Access::PrivateItems, cx),
-        });
-        self.show(
-            Stage::Open {
-                shell,
-                _events: events,
-            },
-            cx,
-        );
+        })
+        .detach();
+        shell
     }
 
     /// Runs a blocking GitHub call off the UI thread, with a fresh token.
@@ -213,7 +321,7 @@ impl Session {
                 match result {
                     Ok(value) => done(this, value, cx),
                     Err(error @ Error::Unauthorized) => {
-                        this.sign_out(Some(format!("{error}. Sign in again.").into()), cx);
+                        this.sign_out(Some(sign_in_again(&error)), cx);
                     }
                     Err(error) => this.show(Stage::Failed(error.to_string().into()), cx),
                 }
@@ -222,12 +330,12 @@ impl Session {
         });
     }
 
-    fn toggle(&mut self, id: &ProjectId, cx: &mut Context<Self>) {
-        match self.chosen.iter().position(|chosen| chosen == id) {
+    fn toggle(&mut self, project: &ProjectSummary, cx: &mut Context<Self>) {
+        match self.chosen.iter().position(|chosen| chosen == project) {
             Some(index) => {
                 self.chosen.remove(index);
             }
-            None => self.chosen.push(id.clone()),
+            None => self.chosen.push(project.clone()),
         }
         cx.notify();
     }
@@ -252,7 +360,9 @@ impl Session {
                             .ghost()
                             .label("Look around with sample data")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.open(sample_workspace(this.today), Source::Sample, cx);
+                                let sample = sample_workspace(this.today);
+                                let shell = this.new_shell(sample, Source::Sample, cx);
+                                this.show(Stage::Open(shell), cx);
                             })),
                     ),
             )
@@ -318,14 +428,14 @@ impl Session {
     fn render_choosing(&self, list: &ProjectList, cx: &Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let rows = list.projects.iter().map(|project| {
-            let id = project.id.clone();
+            let toggled = project.clone();
             h_flex()
                 .gap_2()
                 .child(
-                    Checkbox::new(SharedString::from(format!("project-{}", id.0)))
+                    Checkbox::new(SharedString::from(format!("project-{}", project.id.0)))
                         .label(project.title.clone())
-                        .checked(self.chosen.contains(&id))
-                        .on_change(cx.listener(move |this, _, _, cx| this.toggle(&id, cx))),
+                        .checked(self.chosen.contains(project))
+                        .on_change(cx.listener(move |this, _, _, cx| this.toggle(&toggled, cx))),
                 )
                 .child(
                     div()
@@ -395,6 +505,10 @@ impl Session {
     }
 }
 
+fn sign_in_again(error: &Error) -> SharedString {
+    format!("{error}. Sign in again.").into()
+}
+
 /// Shows a code and waits until the user approves or refuses it.
 async fn approve(
     this: &WeakEntity<Session>,
@@ -439,7 +553,7 @@ fn panel(title: &'static str) -> gpui_kit::Div {
 impl Render for Session {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match &self.stage {
-            Stage::Open { shell, .. } => return shell.clone().into_any_element(),
+            Stage::Open(shell) => return shell.clone().into_any_element(),
             Stage::Working(what) => div().child(format!("{what}…")).into_any_element(),
             Stage::SignedOut(error) => self.render_signed_out(error.as_ref(), cx),
             Stage::Approving(code, access) => self.render_approving(code, *access, cx),

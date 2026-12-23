@@ -64,11 +64,11 @@ impl Token {
         self.private_items
     }
 
-    /// Whether to refresh before use. Counts the last minute as expired so a
-    /// request does not outlive its token.
+    /// Whether to refresh before use. Counts the last minutes as expired so
+    /// that loading many projects does not outlive its token.
     pub fn needs_refresh(&self, now: Timestamp) -> bool {
         self.expires_at
-            .is_some_and(|expiry| expiry.duration_since(now) < SignedDuration::from_mins(1))
+            .is_some_and(|expiry| expiry.duration_since(now) < SignedDuration::from_mins(5))
     }
 }
 
