@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <title>Kitban</title>
+  <rect width="16" height="16" rx="3" fill="#09090b"/>
+  <path d="M2 2 5 5H11L14 2V14H2Z" fill="#fafafa"/>
+  <rect x="4" y="7" width="2" height="4" fill="#14a89b"/>
+  <rect x="7" y="7" width="2" height="2" fill="#09090b"/>
+  <rect x="10" y="7" width="2" height="4" fill="#14a89b"/>
+</svg>
