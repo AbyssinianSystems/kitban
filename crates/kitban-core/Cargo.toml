@@ -1,0 +1,11 @@
+[package]
+name = "kitban-core"
+description = "Board model for Kitban, with no UI or network dependency."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
