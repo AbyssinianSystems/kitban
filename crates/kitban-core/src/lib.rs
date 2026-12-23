@@ -1,0 +1,26 @@
+//! Projects, and the board and timeline that combine them. No UI, network or
+//! storage dependency.
+
+mod board;
+mod project;
+mod timeline;
+
+pub use board::{Column, ColumnKey, Move, Placement, StatusChange};
+pub use project::{
+    Card, DateSource, DateSpan, Item, ItemId, ItemKind, Project, ProjectId, Status, StatusId,
+};
+pub use timeline::Timeline;
+
+/// Every project the user is looking at, shown together.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Workspace {
+    pub projects: Vec<Project>,
+}
+
+impl Workspace {
+    fn cards(&self) -> impl Iterator<Item = Card<'_>> {
+        self.projects
+            .iter()
+            .flat_map(|project| project.items.iter().map(move |item| Card { project, item }))
+    }
+}
