@@ -66,3 +66,30 @@ fn the_timeline_scrolls_vertically_with_its_dates_in_place(cx: &mut TestAppConte
     let dates = scroll(cx, window, "timeline", up, "timeline-dates");
     assert_eq!(dates, point(px(0.), px(0.)));
 }
+
+#[gpui_kit::test]
+fn a_title_stays_level_with_its_bar_as_the_timeline_scrolls(cx: &mut TestAppContext) {
+    let window = open(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("show-timeline", cx);
+    })
+    .unwrap();
+
+    let sideways = point(-2., 0.);
+    let title = scroll(cx, window, "timeline", sideways, "title-photos");
+    assert_eq!(title, point(px(0.), px(0.)));
+    let bar = scroll(cx, window, "timeline", point(2., 0.), "bar-photos");
+    assert!(bar.x > px(0.));
+
+    scroll(cx, window, "timeline", point(0., 1.), "timeline");
+    cx.update_window(window.into(), |_, window, _| {
+        let row = window.find("row-photos").bounds();
+        let title = window.find("title-photos").bounds();
+        let bar = window.find("bar-photos").bounds();
+        assert_eq!(title.origin.y, row.origin.y);
+        assert_eq!(title.size.height, row.size.height);
+        assert_eq!(bar.center().y, row.center().y);
+    })
+    .unwrap();
+}
