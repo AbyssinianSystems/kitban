@@ -11,13 +11,14 @@ use gpui_kit::{
     AnyElement, AsyncApp, ClipboardItem, Context, Entity, SharedString, Task, WeakEntity, Window,
     div, px,
 };
-use jiff::{Timestamp, civil::Date};
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use kitban_core::{ColumnMap, Workspace};
 use kitban_github::{
     Access, DeviceCode, Error, GitHub, LoadedProject, Poll, ProjectList, ProjectSummary, Token,
 };
 
 use crate::board_view::BoardView;
+use crate::projects_file::{OpenProjects, ProjectsFile};
 use crate::sample::sample_workspace;
 use crate::settings::SettingsFile;
 use crate::shell::{Progress, Shell, ShellEvent, Source};
@@ -29,11 +30,27 @@ const CREDENTIAL: &str = "https://github.com/AbyssinianSystems/kitban";
 /// How many projects load at the same time.
 const LOADERS: usize = 6;
 
+/// Where Kitban keeps things on this computer. What has no file lasts until
+/// Kitban closes.
+#[derive(Clone, Debug, Default)]
+pub struct Files {
+    pub settings: Option<SettingsFile>,
+    pub projects: Option<ProjectsFile>,
+}
+
+impl Files {
+    pub fn for_user() -> Self {
+        Self {
+            settings: SettingsFile::for_user(),
+            projects: ProjectsFile::for_user(),
+        }
+    }
+}
+
 /// The window's content, from sign-in to open projects.
 pub struct Session {
     github: GitHub,
-    /// Where the column map is kept. Without one it lasts until Kitban closes.
-    settings: Option<SettingsFile>,
+    files: Files,
     columns: ColumnMap,
     /// Why the settings could not be read or kept.
     settings_error: Option<SharedString>,
@@ -64,13 +81,8 @@ enum Stage {
 }
 
 impl Session {
-    pub fn new(
-        github: GitHub,
-        settings: Option<SettingsFile>,
-        today: Date,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let loaded = settings.as_ref().map(SettingsFile::load).transpose();
+    pub fn new(github: GitHub, files: Files, today: Date, cx: &mut Context<Self>) -> Self {
+        let loaded = files.settings.as_ref().map(SettingsFile::load).transpose();
         let (columns, settings_error) = match loaded {
             Ok(columns) => (columns.unwrap_or_default(), None),
             Err(error) => {
@@ -78,15 +90,19 @@ impl Session {
                 (ColumnMap::default(), Some(problem.into()))
             }
         };
+        let chosen = files
+            .projects
+            .as_ref()
+            .map_or(vec![], |file| file.load().chosen);
         let mut session = Self {
             github,
-            settings,
+            files,
             columns,
             settings_error,
             today,
             token: None,
             stage: Stage::Working("Checking your sign-in"),
-            chosen: vec![],
+            chosen,
             loaded: vec![],
             loading: 0,
             failed: vec![],
@@ -109,14 +125,29 @@ impl Session {
                 .flatten()
                 .and_then(|(_, secret)| serde_json::from_slice(&secret).ok());
             this.update(cx, |this, cx| match token {
-                Some(token) => {
-                    this.token = Some(token);
-                    this.list_projects(cx);
-                }
+                Some(token) => this.resume(token, cx),
                 None => this.show(Stage::SignedOut(None), cx),
             })
             .ok();
         });
+    }
+
+    /// Continues with the sign-in from an earlier run, starting from the
+    /// projects as they were then.
+    pub fn resume(&mut self, token: Token, cx: &mut Context<Self>) {
+        self.token = Some(token);
+        if let Some(file) = &self.files.projects {
+            self.loaded = file.load().loaded;
+        }
+        self.open_or_choose(cx);
+    }
+
+    fn open_or_choose(&mut self, cx: &mut Context<Self>) {
+        if self.chosen.is_empty() {
+            self.list_projects(cx);
+        } else {
+            self.open_projects(cx);
+        }
     }
 
     fn show(&mut self, stage: Stage, cx: &mut Context<Self>) {
@@ -133,11 +164,7 @@ impl Session {
             this.update(cx, |this, cx| match result {
                 Ok(token) => {
                     this.keep(token, cx);
-                    if this.chosen.is_empty() {
-                        this.list_projects(cx);
-                    } else {
-                        this.open_projects(cx);
-                    }
+                    this.open_or_choose(cx);
                 }
                 Err(error) => this.show(Stage::SignedOut(Some(error.to_string().into())), cx),
             })
@@ -155,10 +182,20 @@ impl Session {
         self.token = Some(token);
     }
 
-    fn sign_out(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
+    /// Forgets the account and everything kept from it.
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.chosen.clear();
+        let removed = self.files.projects.as_ref().map(ProjectsFile::remove);
+        let problem = removed.and_then(Result::err).map(|error| {
+            format!("Your projects could not be removed from this computer: {error}").into()
+        });
+        self.end_sign_in(problem, cx);
+    }
+
+    /// Goes back to the sign-in screen. The chosen projects stay chosen.
+    fn end_sign_in(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
         cx.delete_credentials(CREDENTIAL).detach_and_log_err(cx);
         self.token = None;
-        self.chosen.clear();
         self.loaded.clear();
         self.loaders.clear();
         self.shell = None;
@@ -171,10 +208,21 @@ impl Session {
         self.show(Stage::Working("Finding your projects"), cx);
         self.request(
             |github, token| github.list_projects(token),
-            |this, list: ProjectList, cx| {
-                // A project closed since would otherwise stay chosen but unseen.
-                this.chosen.retain(|chosen| list.projects.contains(chosen));
-                this.show(Stage::Choosing(list), cx);
+            |this, result: Result<ProjectList, Error>, cx| match result {
+                Ok(list) => {
+                    // A project closed since would otherwise stay chosen but
+                    // unseen. Matching by id keeps one that was renamed.
+                    let was_chosen = std::mem::take(&mut this.chosen);
+                    this.chosen = was_chosen
+                        .iter()
+                        .filter_map(|chosen| {
+                            list.projects.iter().find(|project| project.id == chosen.id)
+                        })
+                        .cloned()
+                        .collect();
+                    this.show(Stage::Choosing(list), cx);
+                }
+                Err(error) => this.show(Stage::Failed(error.to_string().into()), cx),
             },
             cx,
         );
@@ -203,10 +251,22 @@ impl Session {
             }
         };
         self.show(Stage::Open(shell), cx);
+        self.keep_projects();
         self.show_loaded(cx);
 
         // Refreshes the token once, before the loaders share it.
-        self.request(|_, _| Ok(()), |this, (), cx| this.start_loaders(cx), cx);
+        self.request(
+            |_, _| Ok(()),
+            |this, result, cx| match result {
+                Ok(()) => this.start_loaders(cx),
+                Err(error) => {
+                    this.loading = 0;
+                    this.report(this.explain(&error, "Your projects"));
+                    this.show_loaded(cx);
+                }
+            },
+            cx,
+        );
     }
 
     fn start_loaders(&mut self, cx: &mut Context<Self>) {
@@ -262,13 +322,55 @@ impl Session {
                 });
             }
             Err(error @ Error::Unauthorized) => {
-                return self.sign_out(Some(sign_in_again(&error)), cx);
+                return self.end_sign_in(Some(sign_in_again(&error)), cx);
             }
-            Err(error) => self
-                .failed
-                .push(format!("{} did not load: {error}", project.title).into()),
+            Err(error) => self.report(self.explain(&error, &project.title)),
+        }
+        if self.loading == 0 {
+            self.keep_projects();
         }
         self.show_loaded(cx);
+    }
+
+    /// Says why `what` did not load. Without a connection nothing does, so that
+    /// is one message about how old the projects on screen are.
+    fn explain(&self, error: &Error, what: &str) -> String {
+        if !matches!(error, Error::Network(_)) {
+            return format!("{what} did not load: {error}");
+        }
+        match self.loaded.iter().map(|loaded| loaded.loaded_at).min() {
+            Some(oldest) => format!(
+                "Could not reach GitHub. These projects are from {}.",
+                oldest
+                    .to_zoned(TimeZone::system())
+                    .strftime("%b %-d, %-I:%M %p")
+            ),
+            None => error.to_string(),
+        }
+    }
+
+    /// Adds a problem to those shown above the projects, once.
+    fn report(&mut self, problem: String) {
+        let problem = problem.into();
+        if !self.failed.contains(&problem) {
+            self.failed.push(problem);
+        }
+    }
+
+    /// Keeps the open projects for the next launch.
+    fn keep_projects(&mut self) {
+        let Some(file) = &self.files.projects else {
+            return;
+        };
+        let projects = OpenProjects {
+            chosen: self.chosen.clone(),
+            loaded: self.loaded.clone(),
+        };
+        if let Err(error) = file.save(&projects) {
+            self.report(format!(
+                "Your projects were not kept for the next launch: {error}"
+            ));
+        }
     }
 
     fn show_loaded(&self, cx: &mut Context<Self>) {
@@ -320,6 +422,7 @@ impl Session {
     fn keep_columns(&mut self, shell: &Entity<Shell>, cx: &mut Context<Self>) {
         self.columns = shell.read(cx).workspace(cx).columns.clone();
         let saved = self
+            .files
             .settings
             .as_ref()
             .map_or(Ok(()), |settings| settings.save(&self.columns));
@@ -331,11 +434,12 @@ impl Session {
         });
     }
 
-    /// Runs a blocking GitHub call off the UI thread, with a fresh token.
+    /// Runs a blocking GitHub call off the UI thread, with a fresh token. `done`
+    /// gets every result except a rejected sign-in, which ends the sign-in.
     fn request<T: Send + 'static>(
         &mut self,
         call: impl FnOnce(&GitHub, &Token) -> Result<T, Error> + Send + 'static,
-        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, Result<T, Error>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(token) = self.token.clone() else {
@@ -362,11 +466,10 @@ impl Session {
                     this.keep(token, cx);
                 }
                 match result {
-                    Ok(value) => done(this, value, cx),
                     Err(error @ Error::Unauthorized) => {
-                        this.sign_out(Some(sign_in_again(&error)), cx);
+                        this.end_sign_in(Some(sign_in_again(&error)), cx);
                     }
-                    Err(error) => this.show(Stage::Failed(error.to_string().into()), cx),
+                    result => done(this, result, cx),
                 }
             })
             .ok();
@@ -535,6 +638,14 @@ impl Session {
                             .label("Try again")
                             .on_click(cx.listener(|this, _, _, cx| this.list_projects(cx))),
                     )
+                    .when(self.shell.is_some(), |this| {
+                        this.child(
+                            Button::new("back")
+                                .ghost()
+                                .label("Back to your projects")
+                                .on_click(cx.listener(|this, _, _, cx| this.open_projects(cx))),
+                        )
+                    })
                     .child(self.sign_out_button("GitHub", cx)),
             )
             .into_any_element()
@@ -544,7 +655,7 @@ impl Session {
         Button::new("sign-out")
             .ghost()
             .label(format!("Sign out of {account}"))
-            .on_click(cx.listener(|this, _, _, cx| this.sign_out(None, cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))
     }
 }
 

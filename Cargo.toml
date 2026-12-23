@@ -14,7 +14,12 @@ kitban-core = { path = "crates/kitban-core" }
 kitban-github = { path = "crates/kitban-github" }
 # Pinned exactly: the gpui crate underneath is pre-1.0 and breaks between releases.
 gpui-kit = "=1.1.0"
-jiff = { version = "0.2", default-features = false, features = ["std", "tz-system"] }
+jiff = { version = "0.2", default-features = false, features = [
+    "std",
+    "tz-system",
+    "tzdb-bundle-platform",
+    "tzdb-zoneinfo",
+] }
 
 [profile.dev]
 debug = "line-tables-only"

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use kitban_core::ColumnMap;
@@ -48,12 +48,17 @@ impl SettingsFile {
                 .map(|(status, column)| (status.into(), column.into()))
                 .collect(),
         };
-        if let Some(folder) = self.0.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        // Written beside it and swapped in, so a crash cannot leave half a file.
-        let draft = self.0.with_extension("json.new");
-        fs::write(&draft, serde_json::to_vec_pretty(&settings)?)?;
-        fs::rename(draft, &self.0)
+        replace(&self.0, &serde_json::to_vec_pretty(&settings)?)
     }
+}
+
+/// Writes a file beside the old one and swaps it in, so a crash cannot leave
+/// half a file.
+pub(crate) fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let draft = path.with_extension("json.new");
+    fs::write(&draft, content)?;
+    fs::rename(draft, path)
 }

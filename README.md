@@ -12,6 +12,8 @@ Projects often name the same step differently. Under **Columns**, send each stat
 
 Kitban first asks GitHub to read your projects and organizations. Items from private repositories stay hidden until you choose "Show private items", because GitHub has no read-only permission for those: granting it gives full access to your private repositories. The sign-in is kept in your system's credential store.
 
+Kitban remembers the projects you opened and shows them as they last loaded while it fetches changes, or when you are offline. That copy, private items included, is an unencrypted file in your user folder (`%LOCALAPPDATA%\kitban` on Windows). Signing out deletes it.
+
 ## Run
 
 ```sh

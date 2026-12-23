@@ -1,24 +1,25 @@
 use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
 
 /// A project's GraphQL node id.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct ProjectId(pub String);
 
 /// A project item's GraphQL node id, unique across projects.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct ItemId(pub String);
 
 /// The id of an option in one project's status field.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct StatusId(pub String);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Status {
     pub id: StatusId,
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Project {
     pub id: ProjectId,
     pub title: String,
@@ -27,7 +28,7 @@ pub struct Project {
     pub items: Vec<Item>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum ItemKind {
     Draft,
     Issue,
@@ -35,7 +36,7 @@ pub enum ItemKind {
 }
 
 /// The days an item covers, both ends included.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DateSpan {
     pub start: Date,
     pub end: Date,
@@ -43,7 +44,7 @@ pub struct DateSpan {
 }
 
 /// Which GitHub fields hold an item's dates, and so where to write a change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum DateSource {
     ProjectDates,
     ProjectIteration,
@@ -51,7 +52,7 @@ pub enum DateSource {
     IssueFields,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Item {
     pub id: ItemId,
     pub kind: ItemKind,

@@ -1,5 +1,5 @@
 //! Projects, and the board and timeline that combine them. No UI, network or
-//! storage dependency.
+//! storage dependency, but the app can serialize projects to keep them.
 
 mod board;
 mod columns;
