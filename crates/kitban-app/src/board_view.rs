@@ -5,7 +5,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, DragMoveEvent, ScrollHandle, SharedString, Window, div, px};
-use kitban_core::{Card, Column, ColumnKey, ItemId, ItemKind, Placement, Workspace};
+use kitban_core::{Card, Column, ColumnKey, Filter, ItemId, ItemKind, Placement, Workspace};
 
 const COLUMN_WIDTH: f32 = 288.;
 
@@ -69,14 +69,25 @@ impl BoardView {
         &self.workspace
     }
 
-    /// Replaces the projects, keeping the scroll positions.
+    /// Replaces the projects, keeping the filter and scroll positions.
     pub fn set_workspace(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
-        self.workspace = workspace;
+        let filter = std::mem::take(&mut self.workspace.filter);
+        self.workspace = Workspace {
+            filter,
+            ..workspace
+        };
+        self.workspace.prune_filter();
         cx.notify();
     }
 
     pub fn set_column(&mut self, status: &str, column: &str, cx: &mut Context<Self>) {
         self.workspace.columns.set(status, column);
+        self.workspace.prune_filter();
+        cx.notify();
+    }
+
+    pub(crate) fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.workspace.filter = filter;
         cx.notify();
     }
 

@@ -165,6 +165,8 @@ fn a_project_loads_across_pages_with_dates_and_hidden_items() {
             "title": "Fix it",
             "number": 7,
             "repository": {"nameWithOwner": "me/app"},
+            "assignees": {"nodes": [{"login": "ada"}, null]},
+            "labels": {"nodes": [{"name": "bug"}]},
             "issueFieldValues": {"nodes": [{
                 "__typename": "IssueFieldDateValue",
                 "value": "2027-02-01",
@@ -177,7 +179,7 @@ fn a_project_loads_across_pages_with_dates_and_hidden_items() {
         "id": "i3",
         "status": null,
         "fieldValues": {"nodes": []},
-        "content": {"__typename": "DraftIssue", "title": "Idea"},
+        "content": {"__typename": "DraftIssue", "title": "Idea", "assignees": {"nodes": []}},
     });
     let server = stand_in(vec![
         (200, "", page(Some("next-page"), vec![issue, hidden])),
@@ -197,6 +199,8 @@ fn a_project_loads_across_pages_with_dates_and_hidden_items() {
     };
     assert_eq!(issue.kind, ItemKind::Issue);
     assert_eq!(issue.reference.as_deref(), Some("me/app#7"));
+    assert_eq!(issue.assignees, ["ada"]);
+    assert_eq!(issue.labels, ["bug"]);
     assert_eq!(issue.status, Some(StatusId("s2".into())));
     assert_eq!(
         issue.dates,

@@ -2,6 +2,7 @@ extern crate gpui_kit as gpui;
 
 mod board_view;
 mod columns_view;
+mod filter_bar;
 mod projects_file;
 mod sample;
 mod session;

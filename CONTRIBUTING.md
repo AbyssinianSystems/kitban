@@ -27,7 +27,7 @@ Pull request titles follow [Conventional Commits](https://www.conventionalcommit
 ## Releasing
 
 1. Create `release/vX.Y.Z` from `main`, named for the version you expect: the next minor if it will hold a `feat`, or the next patch if it holds only fixes.
-2. Squash merge work into it.
+2. Squash merge work into it. The macOS check still runs here but does not block a merge, because GitHub often has no macOS machine free. `main` requires it, so look at it before you release.
 3. Open a pull request from it into `main`, titled `chore: release vX.Y.Z`. A check compares the branch name with the version semantic-release works out. If they differ, create a branch with the right name from the same commit and open the pull request from that.
 4. Merge with a merge commit. The Release workflow pushes the `vX.Y.Z` tag and publishes a GitHub release with notes. It attaches no builds yet.
 

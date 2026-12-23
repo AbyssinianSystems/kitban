@@ -382,6 +382,7 @@ impl Session {
                 .map(|loaded| loaded.project.clone())
                 .collect(),
             columns: self.columns.clone(),
+            ..Workspace::default()
         };
         let progress = Progress {
             loading: self.loading,

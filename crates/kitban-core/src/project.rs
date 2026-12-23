@@ -61,6 +61,11 @@ pub struct Item {
     pub reference: Option<String>,
     pub status: Option<StatusId>,
     pub dates: Option<DateSpan>,
+    /// GitHub logins. Files kept by versions before filters lack these two.
+    #[serde(default)]
+    pub assignees: Vec<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// An item together with the project it belongs to.

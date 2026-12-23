@@ -141,6 +141,8 @@ fn project(
                     end: today + end.days(),
                     source: DateSource::ProjectDates,
                 }),
+                assignees: vec![],
+                labels: vec![],
             })
             .collect(),
     }

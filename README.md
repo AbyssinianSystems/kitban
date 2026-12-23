@@ -8,6 +8,8 @@ A desktop app for GitHub Projects, written in Rust with [GPUI Kit](https://githu
 
 Early prototype: sign in with GitHub, choose projects, and see their items on one board and one timeline. It is read-only for now. Without signing in you can look around with sample data.
 
+Narrow down the board and timeline by text, project, status, assignee, label or type. Filters last until you clear them or close Kitban.
+
 Projects often name the same step differently. Under **Columns**, send each status to the board column it belongs in, such as "Backlog" and "Ready" to "Todo". This changes only how Kitban shows them, not your projects on GitHub.
 
 Kitban first asks GitHub to read your projects and organizations. Items from private repositories stay hidden until you choose "Show private items", because GitHub has no read-only permission for those: granting it gives full access to your private repositories. The sign-in is kept in your system's credential store.
