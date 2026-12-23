@@ -6,7 +6,9 @@ mod project;
 mod timeline;
 
 pub use board::{Column, ColumnKey, Move, Placement, StatusChange};
-pub use project::{Card, DateSpan, Item, ItemId, ItemKind, Project, ProjectId, Status, StatusId};
+pub use project::{
+    Card, DateSource, DateSpan, Item, ItemId, ItemKind, Project, ProjectId, Status, StatusId,
+};
 pub use timeline::Timeline;
 
 /// Every project the user is looking at, shown together.

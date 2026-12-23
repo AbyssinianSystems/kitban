@@ -20,7 +20,7 @@ impl Workspace {
 mod tests {
     use jiff::civil::date;
 
-    use crate::{DateSpan, Item, ItemId, ItemKind, Project, ProjectId, Workspace};
+    use crate::{DateSource, DateSpan, Item, ItemId, ItemKind, Project, ProjectId, Workspace};
 
     fn project(id: &str, items: &[(&str, Option<(i8, i8)>)]) -> Project {
         Project {
@@ -38,6 +38,7 @@ mod tests {
                     dates: days.map(|(start, end)| DateSpan {
                         start: date(2027, 1, start),
                         end: date(2027, 1, end),
+                        source: DateSource::ProjectDates,
                     }),
                 })
                 .collect(),

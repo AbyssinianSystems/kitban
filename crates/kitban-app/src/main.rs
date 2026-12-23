@@ -2,7 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use gpui_kit::{AppContext, TaskExt, TitlebarOptions, WindowOptions};
-use kitban_app::{BoardView, sample_workspace};
+use jiff::Zoned;
+use kitban_app::{BoardView, Shell, sample_workspace};
 
 fn main() {
     gpui_kit::application()
@@ -17,7 +18,9 @@ fn main() {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |_, cx| {
-                cx.new(|_| BoardView::new(sample_workspace()))
+                let today = Zoned::now().date();
+                let board = cx.new(|_| BoardView::new(sample_workspace(today)));
+                cx.new(|_| Shell::new(board, today))
             })
             .detach_and_log_err(cx);
         });

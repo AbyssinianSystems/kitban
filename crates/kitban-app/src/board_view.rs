@@ -228,23 +228,15 @@ impl Render for BoardView {
             .map(|column| self.render_column(column, cx).into_any_element())
             .collect();
 
-        v_flex()
+        h_flex()
+            .id("columns")
             .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(div().px_4().py_3().font_semibold().child("All projects"))
-            .child(
-                h_flex()
-                    .id("columns")
-                    .flex_1()
-                    .min_h_0()
-                    .items_start()
-                    .px_4()
-                    .pb_4()
-                    .gap_3()
-                    .overflow_x_scroll()
-                    .children(columns),
-            )
+            .items_start()
+            .px_4()
+            .pb_4()
+            .gap_3()
+            .overflow_x_scroll()
+            .children(columns)
     }
 }
 

@@ -2,7 +2,7 @@
 
 A desktop app for GitHub Projects, written in Rust with [GPUI Kit](https://github.com/longbridge/gpui-kit).
 
-Early prototype: it shows sample cards from two made-up projects on one board, and you can drag them around. It does not connect to GitHub yet, and changes are not saved.
+Early prototype: it shows sample cards from two made-up projects on one board, which you can drag around, and on one timeline. It does not connect to GitHub yet, and changes are not saved.
 
 ## Run
 

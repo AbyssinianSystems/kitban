@@ -5,13 +5,16 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Entity, Pixels, Point, TestAppContext, Window, WindowHandle, point, px, size,
 };
+use jiff::civil::{Date, date};
 use kitban_app::{BoardView, sample_workspace};
+
+const TODAY: Date = date(2027, 3, 10);
 
 fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<BoardView>) {
     cx.update(gpui_kit::init);
     let mut view = None;
     let window = cx.open_window(size(px(1280.), px(720.)), |window, cx| {
-        let board = cx.new(|_| BoardView::new(sample_workspace()));
+        let board = cx.new(|_| BoardView::new(sample_workspace(TODAY)));
         view = Some(board.clone());
         Root::new(board, window, cx)
     });
@@ -90,7 +93,7 @@ fn a_column_the_project_lacks_refuses_the_card(cx: &mut TestAppContext) {
     let (window, view) = open(cx);
     drag(cx, window, "card-outline", "column-In review", (0.5, 0.5));
     view.read_with(cx, |view, _| {
-        assert_eq!(view.workspace(), &sample_workspace())
+        assert_eq!(view.workspace(), &sample_workspace(TODAY))
     });
 }
 
@@ -104,6 +107,6 @@ fn dropping_outside_every_column_changes_nothing(cx: &mut TestAppContext) {
     })
     .unwrap();
     view.read_with(cx, |view, _| {
-        assert_eq!(view.workspace(), &sample_workspace())
+        assert_eq!(view.workspace(), &sample_workspace(TODAY))
     });
 }

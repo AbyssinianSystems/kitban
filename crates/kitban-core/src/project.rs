@@ -39,6 +39,16 @@ pub enum ItemKind {
 pub struct DateSpan {
     pub start: Date,
     pub end: Date,
+    pub source: DateSource,
+}
+
+/// Which GitHub fields hold an item's dates, and so where to write a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateSource {
+    ProjectDates,
+    ProjectIteration,
+    /// The account-wide fields on the issue itself, shared by all its projects.
+    IssueFields,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
