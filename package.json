@@ -1,0 +1,19 @@
+{
+  "name": "kitban-release",
+  "description": "Release tooling only. The app is the Cargo workspace.",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "engines": {
+    "node": ">=26.13"
+  },
+  "scripts": {
+    "release": "semantic-release"
+  },
+  "devDependencies": {
+    "@semantic-release/commit-analyzer": "14.0.0",
+    "@semantic-release/github": "13.0.2",
+    "@semantic-release/release-notes-generator": "15.0.1",
+    "conventional-changelog-conventionalcommits": "10.4.3",
+    "semantic-release": "26.0.3"
+  }
+}
