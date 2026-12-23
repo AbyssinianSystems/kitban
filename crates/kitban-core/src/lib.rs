@@ -2,10 +2,12 @@
 //! storage dependency.
 
 mod board;
+mod columns;
 mod project;
 mod timeline;
 
 pub use board::{Column, ColumnKey, Move, Placement, StatusChange};
+pub use columns::{ColumnMap, StatusName};
 pub use project::{
     Card, DateSource, DateSpan, Item, ItemId, ItemKind, Project, ProjectId, Status, StatusId,
 };
@@ -15,6 +17,7 @@ pub use timeline::Timeline;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Workspace {
     pub projects: Vec<Project>,
+    pub columns: ColumnMap,
 }
 
 impl Workspace {

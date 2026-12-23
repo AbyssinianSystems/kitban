@@ -1,7 +1,8 @@
-use crate::{Card, Item, ItemId, Project, ProjectId, StatusId, Workspace};
+use crate::columns::{ColumnMap, normalized};
+use crate::{Card, ItemId, Project, ProjectId, Status, StatusId, Workspace};
 
-/// What makes statuses from different projects share a column: the same name,
-/// ignoring case and surrounding space.
+/// What makes statuses from different projects share a column: the name of the
+/// column the user's `ColumnMap` gives them, ignoring case and surrounding space.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ColumnKey {
     NoStatus,
@@ -10,27 +11,47 @@ pub enum ColumnKey {
 
 impl ColumnKey {
     fn named(name: &str) -> Self {
-        Self::Status(name.trim().to_lowercase())
+        Self::Status(normalized(name))
     }
 
-    fn of(project: &Project, item: &Item) -> Self {
-        item.status
-            .as_ref()
-            .and_then(|id| project.statuses.iter().find(|status| status.id == *id))
-            .map_or(Self::NoStatus, |status| Self::named(&status.name))
+    fn of(card: &Card, columns: &ColumnMap) -> Self {
+        card.status().map_or(Self::NoStatus, |status| {
+            Self::named(columns.column(&status.name))
+        })
     }
 
-    /// The status this column stands for in `project`, or `None` when the
-    /// project has no such status.
-    fn status_in(&self, project: &Project) -> Option<StatusChange> {
-        match self {
-            Self::NoStatus => Some(StatusChange::Clear),
-            Self::Status(_) => project
+    /// The status an item of `project` gets in this column, or `None` when none
+    /// of the project's statuses go here. Of several, the one with the column's
+    /// own name wins, then the project's first.
+    fn status_in(&self, project: &Project, columns: &ColumnMap) -> Option<StatusChange> {
+        if *self == Self::NoStatus {
+            return Some(StatusChange::Clear);
+        }
+        let here = || {
+            project
                 .statuses
                 .iter()
-                .find(|status| Self::named(&status.name) == *self)
-                .map(|status| StatusChange::Set(status.id.clone())),
-        }
+                .filter(|status| Self::named(columns.column(&status.name)) == *self)
+        };
+        here()
+            .find(|status| Self::named(&status.name) == *self)
+            .or_else(|| here().next())
+            .map(|status| StatusChange::Set(status.id.clone()))
+    }
+}
+
+impl<'a> Card<'a> {
+    /// The item's status, if its project still has it.
+    fn status(&self) -> Option<&'a Status> {
+        let id = self.item.status.as_ref()?;
+        self.project.statuses.iter().find(|status| status.id == *id)
+    }
+
+    /// The item's status name when `column` goes by another one.
+    pub fn status_unlike(&self, column: &ColumnKey) -> Option<&'a str> {
+        self.status()
+            .map(|status| status.name.trim())
+            .filter(|name| ColumnKey::named(name) != *column)
     }
 }
 
@@ -79,17 +100,18 @@ impl Workspace {
             cards: vec![],
         }];
         for status in self.projects.iter().flat_map(|project| &project.statuses) {
-            let key = ColumnKey::named(&status.name);
+            let name = self.columns.column(&status.name);
+            let key = ColumnKey::named(name);
             if columns.iter().all(|column| column.key != key) {
                 columns.push(Column {
                     key,
-                    name: status.name.trim(),
+                    name,
                     cards: vec![],
                 });
             }
         }
         for card in self.cards() {
-            let key = ColumnKey::of(card.project, card.item);
+            let key = ColumnKey::of(&card, &self.columns);
             if let Some(column) = columns.iter_mut().find(|column| column.key == key) {
                 column.cards.push(card);
             }
@@ -100,7 +122,7 @@ impl Workspace {
         columns
     }
 
-    /// The columns whose status exists in the item's own project.
+    /// The columns that take a status of the item's own project.
     pub fn columns_accepting(&self, item: &ItemId) -> Vec<ColumnKey> {
         let Some((project, _)) = self.locate(item) else {
             return vec![];
@@ -108,7 +130,10 @@ impl Workspace {
         self.board()
             .into_iter()
             .map(|column| column.key)
-            .filter(|key| key.status_in(&self.projects[project]).is_some())
+            .filter(|key| {
+                key.status_in(&self.projects[project], &self.columns)
+                    .is_some()
+            })
             .collect()
     }
 
@@ -150,7 +175,7 @@ impl Workspace {
             }
         };
 
-        let status = to.key.status_in(project)?;
+        let status = to.key.status_in(project, &self.columns)?;
         let after = above(to, to_index);
         let same_column = from.key == to.key;
         if same_column && after == above(from, from_index) {
@@ -193,7 +218,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ItemKind, Status};
+    use crate::{Item, ItemKind};
 
     fn project(id: &str, statuses: &[&str], items: &[(&str, Option<&str>)]) -> Project {
         let status_id = |name: &str| StatusId(format!("{id}:{name}"));
@@ -241,6 +266,7 @@ mod tests {
                     &[("x", Some(" todo")), ("y", Some("Blocked"))],
                 ),
             ],
+            columns: ColumnMap::default(),
         }
     }
 
@@ -274,6 +300,43 @@ mod tests {
         let names: Vec<_> = workspace.board().iter().map(|column| column.name).collect();
         assert_eq!(names, ["Todo", "Doing", "Done", "Blocked"]);
         assert_eq!(column(&workspace, "Todo"), ["a", "b", "c", "x"]);
+    }
+
+    #[test]
+    fn a_mapped_status_joins_the_column_it_is_sent_to() {
+        let mut workspace = workspace();
+        workspace.columns.set("Blocked", "Todo");
+        let names: Vec<_> = workspace.board().iter().map(|column| column.name).collect();
+        assert_eq!(names, ["Todo", "Doing", "Done"]);
+        assert_eq!(column(&workspace, "Todo"), ["a", "b", "c", "x", "y"]);
+
+        let board = workspace.board();
+        let unlike = |index: usize| board[0].cards[index].status_unlike(&board[0].key);
+        assert_eq!(unlike(3), None);
+        assert_eq!(unlike(4), Some("Blocked"));
+    }
+
+    #[test]
+    fn moving_within_a_shared_column_keeps_the_status() {
+        let mut workspace = workspace();
+        workspace.columns.set("Blocked", "Todo");
+        let change = workspace.move_item(&item("y"), &Placement::Before(item("x")));
+        assert_eq!(change.unwrap().status, None);
+        assert_eq!(column(&workspace, "Todo"), ["a", "b", "c", "y", "x"]);
+    }
+
+    #[test]
+    fn a_shared_column_sets_its_own_name_or_else_the_first_status_sent_there() {
+        let mut workspace = workspace();
+        workspace.columns.set("Blocked", "Doing");
+        let change = workspace.move_item(&item("x"), &end_of("Doing"));
+        assert_eq!(change.unwrap().status, set("two:Blocked"));
+
+        workspace.columns.set("Todo", "Doing");
+        let change = workspace.move_item(&item("a"), &end_of("Done"));
+        assert_eq!(change.unwrap().status, set("one:Done"));
+        let change = workspace.move_item(&item("a"), &end_of("Doing"));
+        assert_eq!(change.unwrap().status, set("one:Doing"));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use gpui_kit::{AppContext, TaskExt, TitlebarOptions, WindowOptions};
 use jiff::Zoned;
-use kitban_app::Session;
+use kitban_app::{Session, SettingsFile};
 use kitban_github::GitHub;
 
 /// Kitban's OAuth App on GitHub. Public by design: device sign-in has no secret.
@@ -23,7 +23,8 @@ fn main() {
             };
             gpui_kit::open_window(options, cx, |_, cx| {
                 let github = GitHub::new(CLIENT_ID);
-                cx.new(|cx| Session::new(github, Zoned::now().date(), cx))
+                let settings = SettingsFile::for_user();
+                cx.new(|cx| Session::new(github, settings, Zoned::now().date(), cx))
             })
             .detach_and_log_err(cx);
         });
