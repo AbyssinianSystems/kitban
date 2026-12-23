@@ -40,6 +40,8 @@ mod tests {
                         end: date(2027, 1, end),
                         source: DateSource::ProjectDates,
                     }),
+                    assignees: vec![],
+                    labels: vec![],
                 })
                 .collect(),
         }

@@ -11,6 +11,7 @@ use kitban_core::Workspace;
 
 use crate::board_view::BoardView;
 use crate::columns_view;
+use crate::filter_bar::{FilterBar, FilterChanged};
 use crate::timeline_view::TimelineView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +59,10 @@ pub struct Shell {
     today: Date,
     screen: Screen,
     timeline: TimelineView,
+    /// Made when first drawn, which needs a window.
+    filters: Option<Entity<FilterBar>>,
+    /// Whether the projects or filter changed since `filters` was last synced.
+    filters_stale: bool,
     /// Why settings could not be read or kept, in words for the user.
     settings_error: Option<SharedString>,
 }
@@ -70,6 +75,8 @@ impl Shell {
             today,
             screen: Screen::Board,
             timeline: TimelineView::default(),
+            filters: None,
+            filters_stale: true,
             settings_error: None,
         }
     }
@@ -79,6 +86,7 @@ impl Shell {
         self.source = Source::GitHub(progress);
         self.board
             .update(cx, |board, cx| board.set_workspace(workspace, cx));
+        self.filters_stale = true;
         cx.notify();
     }
 
@@ -94,8 +102,35 @@ impl Shell {
     pub(crate) fn set_column(&mut self, status: &str, column: &str, cx: &mut Context<Self>) {
         self.board
             .update(cx, |board, cx| board.set_column(status, column, cx));
+        self.filters_stale = true;
         cx.emit(ShellEvent::ColumnsChanged);
         cx.notify();
+    }
+
+    fn filter_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<FilterBar> {
+        let bar = match &self.filters {
+            Some(bar) => bar.clone(),
+            None => {
+                let bar = cx.new(|cx| FilterBar::new(window, cx));
+                cx.subscribe(&bar, |this, _, FilterChanged(filter), cx| {
+                    this.board
+                        .update(cx, |board, cx| board.set_filter(filter.clone(), cx));
+                    this.filters_stale = true;
+                    cx.notify();
+                })
+                .detach();
+                self.filters.insert(bar).clone()
+            }
+        };
+        if std::mem::take(&mut self.filters_stale) {
+            let board = self.board.clone();
+            bar.update(cx, |bar, cx| {
+                // Cloned because the bar needs `cx` while it reads.
+                let workspace = board.read(cx).workspace().clone();
+                bar.sync(&workspace, window, cx);
+            });
+        }
+        bar
     }
 
     pub fn screen(&self) -> Screen {
@@ -181,6 +216,7 @@ impl Render for Shell {
             Source::GitHub(progress) => progress.failed.clone(),
         };
         failed.extend(self.settings_error.clone());
+        let filters = (self.screen != Screen::Columns).then(|| self.filter_bar(window, cx));
         let content = match self.screen {
             Screen::Board => self.board.clone().into_any_element(),
             Screen::Timeline => {
@@ -223,6 +259,7 @@ impl Render for Shell {
                         .children(failed),
                 )
             })
+            .children(filters)
             .child(div().flex_1().min_h_0().w_full().child(content))
     }
 }

@@ -178,8 +178,14 @@ fn item(node: load_project::LoadProjectNodeOnProjectV2ItemsNodes) -> Option<Item
         }
     }
 
-    let (kind, title, reference) = match node.content? {
-        Content::DraftIssue(draft) => (ItemKind::Draft, draft.title, None),
+    let (kind, title, reference, assignees, labels) = match node.content? {
+        Content::DraftIssue(draft) => (
+            ItemKind::Draft,
+            draft.title,
+            None,
+            names(draft.assignees.nodes, |user| user.login),
+            vec![],
+        ),
         Content::PullRequest(pull) => (
             ItemKind::PullRequest,
             pull.title,
@@ -187,6 +193,10 @@ fn item(node: load_project::LoadProjectNodeOnProjectV2ItemsNodes) -> Option<Item
                 "{}#{}",
                 pull.repository.name_with_owner, pull.number
             )),
+            names(pull.assignees.nodes, |user| user.login),
+            names(pull.labels.and_then(|labels| labels.nodes), |label| {
+                label.name
+            }),
         ),
         Content::Issue(issue) => {
             let values = issue.issue_field_values.and_then(|values| values.nodes);
@@ -205,6 +215,10 @@ fn item(node: load_project::LoadProjectNodeOnProjectV2ItemsNodes) -> Option<Item
                     "{}#{}",
                     issue.repository.name_with_owner, issue.number
                 )),
+                names(issue.assignees.nodes, |user| user.login),
+                names(issue.labels.and_then(|labels| labels.nodes), |label| {
+                    label.name
+                }),
             )
         }
     };
@@ -221,5 +235,12 @@ fn item(node: load_project::LoadProjectNodeOnProjectV2ItemsNodes) -> Option<Item
             _ => None,
         },
         dates: dates.span(),
+        assignees,
+        labels,
     })
+}
+
+/// The names in a connection's nodes, which GitHub may leave gaps in.
+fn names<T>(nodes: Option<Vec<Option<T>>>, name: impl Fn(T) -> String) -> Vec<String> {
+    nodes.into_iter().flatten().flatten().map(name).collect()
 }

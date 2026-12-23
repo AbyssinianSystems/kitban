@@ -235,6 +235,8 @@ impl TimelineView {
             self.opened_at = Some(offset);
         } else if let Some(start) = start {
             offset.x = (offset.x - axis.x(start)).min(px(0.));
+            // A filter can leave less than was scrolled past.
+            offset = point(offset.x.max(-end.x), offset.y.max(-end.y));
         }
         self.scroll.set_offset(offset);
         offset

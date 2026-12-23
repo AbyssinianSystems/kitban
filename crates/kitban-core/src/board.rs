@@ -14,7 +14,7 @@ impl ColumnKey {
         Self::Status(normalized(name))
     }
 
-    fn of(card: &Card, columns: &ColumnMap) -> Self {
+    pub(crate) fn of(card: &Card, columns: &ColumnMap) -> Self {
         card.status().map_or(Self::NoStatus, |status| {
             Self::named(columns.column(&status.name))
         })
@@ -91,34 +91,40 @@ pub struct Move {
 }
 
 impl Workspace {
-    /// All projects on one board. Columns appear in the order projects first
-    /// name them, after a column for items without a status if there are any.
-    pub fn board(&self) -> Vec<Column<'_>> {
-        let mut columns = vec![Column {
-            key: ColumnKey::NoStatus,
-            name: "No status",
-            cards: vec![],
-        }];
+    /// Every column and its name: first the one for items without a status, then
+    /// the others in the order projects first name them.
+    pub(crate) fn all_columns(&self) -> Vec<(ColumnKey, &str)> {
+        let mut columns = vec![(ColumnKey::NoStatus, "No status")];
         for status in self.projects.iter().flat_map(|project| &project.statuses) {
             let name = self.columns.column(&status.name);
             let key = ColumnKey::named(name);
-            if columns.iter().all(|column| column.key != key) {
-                columns.push(Column {
-                    key,
-                    name,
-                    cards: vec![],
-                });
+            if columns.iter().all(|(known, _)| *known != key) {
+                columns.push((key, name));
             }
         }
+        columns
+    }
+
+    /// All projects on one board. The column for items without a status is left
+    /// out when it is empty, and so are columns the filter hides.
+    pub fn board(&self) -> Vec<Column<'_>> {
+        let mut columns: Vec<_> = self
+            .all_columns()
+            .into_iter()
+            .filter(|(key, _)| self.shows_column(key))
+            .map(|(key, name)| Column {
+                key,
+                name,
+                cards: vec![],
+            })
+            .collect();
         for card in self.cards() {
             let key = ColumnKey::of(&card, &self.columns);
             if let Some(column) = columns.iter_mut().find(|column| column.key == key) {
                 column.cards.push(card);
             }
         }
-        if columns[0].cards.is_empty() {
-            columns.remove(0);
-        }
+        columns.retain(|column| column.key != ColumnKey::NoStatus || !column.cards.is_empty());
         columns
     }
 
@@ -218,7 +224,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Item, ItemKind};
+    use crate::{Filter, Item, ItemKind};
 
     fn project(id: &str, statuses: &[&str], items: &[(&str, Option<&str>)]) -> Project {
         let status_id = |name: &str| StatusId(format!("{id}:{name}"));
@@ -241,6 +247,8 @@ mod tests {
                     reference: None,
                     status: status.map(status_id),
                     dates: None,
+                    assignees: vec![],
+                    labels: vec![],
                 })
                 .collect(),
         }
@@ -267,6 +275,7 @@ mod tests {
                 ),
             ],
             columns: ColumnMap::default(),
+            filter: Filter::default(),
         }
     }
 

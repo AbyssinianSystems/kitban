@@ -33,11 +33,16 @@ query LoadProject($id: ID!, $after: String) {
           }
           content {
             __typename
-            ... on DraftIssue { title }
+            ... on DraftIssue {
+              title
+              assignees(first: 10) { nodes { login } }
+            }
             ... on Issue {
               title
               number
               repository { nameWithOwner }
+              assignees(first: 10) { nodes { login } }
+              labels(first: 20) { nodes { name } }
               issueFieldValues(first: 25) {
                 nodes {
                   __typename
@@ -55,6 +60,8 @@ query LoadProject($id: ID!, $after: String) {
               title
               number
               repository { nameWithOwner }
+              assignees(first: 10) { nodes { login } }
+              labels(first: 20) { nodes { name } }
             }
           }
         }

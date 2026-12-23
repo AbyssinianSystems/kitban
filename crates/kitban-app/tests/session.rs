@@ -53,7 +53,7 @@ fn project() -> Value {
         "items": {
             "pageInfo": {"hasNextPage": false, "endCursor": null},
             "nodes": [
-                item("draft", json!({"__typename": "DraftIssue", "title": "Idea"})),
+                item("draft", json!({"__typename": "DraftIssue", "title": "Idea", "assignees": {"nodes": []}})),
                 item("secret", Value::Null),
             ],
         },
