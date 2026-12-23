@@ -1,3 +1,5 @@
+<img src="assets/icon/kitban.svg" alt="" width="96">
+
 # Kitban
 
 A desktop app for GitHub Projects, written in Rust with [GPUI Kit](https://github.com/longbridge/gpui-kit).
@@ -21,6 +23,7 @@ sudo apt install gcc g++ clang libfontconfig-dev libwayland-dev \
 
 - `crates/kitban-core`: projects, and the board and timeline that combine them, with no UI or network dependency
 - `crates/kitban-app`: the desktop app
+- `assets/icon`: the application icon. `kitban-small.svg` is redrawn for 16 and 24 px
 
 ## Test
 
@@ -31,3 +34,5 @@ cargo test --workspace
 ## License
 
 [GPL-3.0-only](LICENSE)
+
+Kitban is not affiliated with or endorsed by GitHub.
