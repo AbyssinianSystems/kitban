@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+kitban-core = { path = "crates/kitban-core" }
+# Pinned exactly: the gpui crate underneath is pre-1.0 and breaks between releases.
+gpui-kit = "=1.1.0"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+
+[profile.dev]
+debug = "line-tables-only"

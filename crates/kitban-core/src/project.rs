@@ -1,0 +1,60 @@
+use jiff::civil::Date;
+
+/// A project's GraphQL node id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ProjectId(pub String);
+
+/// A project item's GraphQL node id, unique across projects.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ItemId(pub String);
+
+/// The id of an option in one project's status field.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StatusId(pub String);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub id: StatusId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    pub id: ProjectId,
+    pub title: String,
+    pub statuses: Vec<Status>,
+    /// In project order, which GitHub keeps across all statuses.
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    Draft,
+    Issue,
+    PullRequest,
+}
+
+/// The days an item covers, both ends included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DateSpan {
+    pub start: Date,
+    pub end: Date,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub id: ItemId,
+    pub kind: ItemKind,
+    pub title: String,
+    /// `owner/repo#number`. Drafts have none.
+    pub reference: Option<String>,
+    pub status: Option<StatusId>,
+    pub dates: Option<DateSpan>,
+}
+
+/// An item together with the project it belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Card<'a> {
+    pub project: &'a Project,
+    pub item: &'a Item,
+}
