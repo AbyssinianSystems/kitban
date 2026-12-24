@@ -16,19 +16,20 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: .github/scripts/test-check-pr.sh
       - run: .github/scripts/check-pr.sh
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           HEAD_REF: ${{ github.head_ref }}
           BASE_REF: ${{ github.base_ref }}
           SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-      - if: github.base_ref == 'main'
+      - if: github.base_ref == 'main' && startsWith(github.head_ref, 'release/v')
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-      - if: github.base_ref == 'main'
+      - if: github.base_ref == 'main' && startsWith(github.head_ref, 'release/v')
         run: npm ci --ignore-scripts
-      - if: github.base_ref == 'main'
+      - if: github.base_ref == 'main' && startsWith(github.head_ref, 'release/v')
         run: .github/scripts/check-version.sh "$HEAD_REF"
         env:
           HEAD_REF: ${{ github.head_ref }}
