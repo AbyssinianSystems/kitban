@@ -17,6 +17,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: .github/scripts/test-check-pr.sh
+      # The Release workflow starts by hand only, so its scripts are tested here.
+      - run: node --test .github/scripts/release/*.test.mjs
       - run: .github/scripts/check-pr.sh
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
