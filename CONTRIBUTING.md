@@ -8,11 +8,11 @@
 | `release/vX.Y.Z` | The version commit of one release | Made by the release workflow |
 | `main` | Released code | Merge commit from `release/vX.Y.Z`, or from `hotfix/` for the files below |
 
-Start work from the open `release/X.Y` branch and open the pull request against it. Run `scripts/check.sh` before you push. It checks the crates you changed, and CI runs the full suite on Windows and Linux.
+Start each piece of work on a new branch from the open `release/X.Y` branch, and open the pull request against it. Don't reuse a branch name after its pull request merges. Run `scripts/check.sh` before you push. It checks the crates you changed, and CI runs the full suite on Windows and Linux.
 
 A pull request merges when every check on it has passed, required or not. It does not have to be up to date with the release branch. If the release branch turns red after a merge, the person who merged fixes or reverts that change before anything else merges.
 
-A few files only take effect from `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. A fix to one of these goes to `main` in its own pull request from a `hotfix/` branch. `main` is then merged into the open release branch.
+A few files only take effect from `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. A new or fixed one goes to `main` in its own pull request from a `hotfix/` branch. The release app then merges `main` into the open release branch. That app is not set up yet, so until it is, the release branch stays behind `main` after such a fix.
 
 macOS runs only on pull requests into `main`, where it is required.
 

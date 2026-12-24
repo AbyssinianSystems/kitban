@@ -11,7 +11,8 @@ Read the README for setup, and CONTRIBUTING.md for branches, names, releases and
 ## Working on an issue
 
 - Branch from the open `release/X.Y` branch and open the pull request against it.
-- Only a fix to a file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. Use a `hotfix/` branch, open the pull request as a draft, wait for Rihoj, and use `merge_method=merge`.
+- Only a new or fixed file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. Use a `hotfix/` branch, open the pull request as a draft, wait for Rihoj, and use `merge_method=merge`.
+- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request.
 - Before pushing, run `scripts/check.sh`. Do not repeat the full suite locally.
 - Turn on auto-merge when the pull request opens. From a cloud session:
   `gh api -X PUT repos/AbyssinianSystems/kitban/pulls/N/ccr/auto_merge -f merge_method=squash`
