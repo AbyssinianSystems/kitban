@@ -1,5 +1,5 @@
 {
-  "name": "main: merge commits",
+  "name": "main",
   "target": "branch",
   "enforcement": "active",
   "conditions": {
@@ -21,6 +21,7 @@
       "type": "pull_request",
       "parameters": {
         "allowed_merge_methods": [
+          "squash",
           "merge"
         ],
         "required_approving_review_count": 0,
@@ -45,10 +46,6 @@
           },
           {
             "context": "check (ubuntu-24.04)",
-            "integration_id": 15368
-          },
-          {
-            "context": "check (macos-latest)",
             "integration_id": 15368
           }
         ]

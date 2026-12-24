@@ -1,6 +1,6 @@
 // The parts of cut.mjs that need only git, kept apart so their tests run
 // without installing semantic-release.
-import { setVersion } from "./set-version.mjs";
+import { currentVersion, setVersion } from "./set-version.mjs";
 
 const lines = (text) => text.split("\n").filter(Boolean);
 
@@ -13,47 +13,41 @@ export const isAncestor = (git, a, b) => {
   }
 };
 
-/** The newest release tag, or undefined before the first one. */
+/** The newest release tag. */
 export const lastTag = (git) => lines(git("tag", "--list", "v*", "--sort=-v:refname"))[0];
 
 /**
- * Before the first release, tags the first commit v0.0.0 in this checkout
- * only. Without an earlier tag semantic-release starts at 1.0.0 instead of
- * 0.1.0. check-version.sh does the same for the release pull request.
+ * Why `branch`, checked out at `root` where `git` runs, cannot be released
+ * now. An empty list means it can. What main has and the branch does not is
+ * for the next version, so it is neither compared nor in the way.
  */
-export function baseline(git) {
-  if (lastTag(git)) return false;
-  git("tag", "v0.0.0", lines(git("rev-list", "--max-parents=0", "HEAD")).at(-1));
-  return true;
-}
-
-/** Why `branch`, checked out where `git` runs, cannot be released now. An empty list means it can. */
-export function problems(git, branch) {
-  if (!/^release\/\d+\.\d+$/.test(branch)) return [`Releases come from the open release/X.Y branch, not ${branch}.`];
+export function problems(git, root, branch) {
   const found = [];
-  // The tested commit is what ships, so whatever main has must already be in it.
-  if (!isAncestor(git, "origin/main", "HEAD")) {
-    found.push(`${branch} does not have everything on main. Run Release in merge-main mode, then run this again.`);
-  }
-  // Without this, the same version would be computed again.
+  if (!/^release\/\d+\.\d+$/.test(branch)) found.push(`Releases come from a release/X.Y branch, not ${branch}.`);
   const tag = lastTag(git);
-  if (tag && !isAncestor(git, tag, "HEAD")) found.push(`${tag} is not in ${branch} yet. Merge main into it, then run this again.`);
+  // Without this, the same version would be computed again, and a fix that
+  // shipped in the last release could be missing from this one.
+  if (!isAncestor(git, tag, "HEAD")) {
+    found.push(`${tag} is not in ${branch}. For the next version, merge the merge-up pull request first. For a patch, make ${branch} again from the tag.`);
+  } else if (`v${currentVersion(root)}` !== tag) {
+    found.push(`${branch} is at ${currentVersion(root)} but the last tag is ${tag}. Only the release workflow changes the version.`);
+  }
   return found;
 }
 
-/** Whether a version is one that release/X.Y may ship: X.Y.0 or a patch of it. */
-export const belongs = (version, branch) => version.startsWith(`${branch.replace(/^release\//, "")}.`);
+/** Whether a version is one that release/X.Y may ship: X.Y.0 or a patch of it. A dry run on main has nothing to compare with. */
+export const belongs = (version, branch) => branch === "main" || version.startsWith(`${branch.replace(/^release\//, "")}.`);
 
 /**
- * Commits that landed on the branch itself, or on main before it was merged
- * in: one for each pull request, not every commit inside one. Before the
- * first release it is every commit, because the first pull requests reached
- * main inside one merge.
+ * Commits that count as part of a release: what landed on the branch itself,
+ * and every squash merged pull request, wherever a merge up brought it from.
+ * Commits inside a merged branch do not. Nothing is read from main: what is
+ * only there is for the next version.
  */
 export function ownCommits(git, since) {
-  if (!since) return new Set(lines(git("rev-list", "HEAD")));
-  const list = (head) => lines(git("rev-list", "--first-parent", `${since}..${head}`));
-  return new Set([...list("HEAD"), ...list("origin/main")]);
+  const range = `${since}..HEAD`;
+  const squashed = lines(git("log", "--no-merges", "--format=%H %s", range)).filter((line) => /\(#\d+\)$/.test(line));
+  return new Set([...lines(git("rev-list", "--first-parent", range)), ...squashed.map((line) => line.split(" ")[0])]);
 }
 
 /** The pull requests behind those commits, from the titles GitHub writes for a squash and for a merge. */
@@ -66,11 +60,11 @@ export function pullRequests(subjects) {
   return [...found].sort((a, b) => a - b);
 }
 
-/** The issues that pull request texts say they are part of. */
+/** The issues that pull request texts say they close or are part of. Only the numbers: other people can write that text. */
 export function issues(bodies) {
   const found = new Set();
   for (const body of bodies) {
-    for (const [, number] of (body ?? "").matchAll(/\bPart of #(\d+)\b/gi)) found.add(Number(number));
+    for (const [, number] of (body ?? "").matchAll(/\b(?:part of|close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b/gi)) found.add(Number(number));
   }
   return [...found].sort((a, b) => a - b);
 }
@@ -84,9 +78,6 @@ export function planProblems(plan, tip) {
   if (typeof plan?.version !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(plan.version)) {
     found.push("The plan has no version of the form X.Y.Z.");
   }
-  if (!Array.isArray(plan?.closes) || !plan.closes.every((n) => Number.isSafeInteger(n) && n > 0)) {
-    found.push("The plan's list of issues is not a list of numbers.");
-  }
   if (plan?.base !== tip) found.push("The branch moved after its version was worked out. Run this again.");
   return found;
 }
@@ -96,32 +87,12 @@ export function nextPatch(version) {
   return `${major}.${minor}.${patch + 1}`;
 }
 
-/** The title of a version's commit and of its pull request. */
-export const releaseTitle = (version) => `chore(release): ${version}`;
-
-/**
- * The merged pull request that released `version`, out of those from its
- * release/vX.Y.Z branch. The branch name is not enough: #14 came from
- * release/v0.1.0 when that was the name of the open release branch.
- */
-export const mergedRelease = (pulls, version) =>
-  pulls.find((pr) => pr.merged_at && pr.title === releaseTitle(version));
-
-/**
- * The commit on main that carries `version`, if it was merged. A merge commit
- * keeps the version commit as it was made, whatever its pull request was
- * called by then. Work pull requests end in (#N), so they never match.
- */
-export const versionOnMain = (git, version) =>
-  lines(git("log", "--format=%H %s", "origin/main"))
-    .find((line) => line.slice(line.indexOf(" ") + 1) === releaseTitle(version))
-    ?.split(" ")[0];
-
 /** Commits the version on top of HEAD and returns the new SHA. */
 export function commitVersion(git, root, version) {
   const files = setVersion(root, version);
-  if (files.length) git("add", ...files);
-  // Empty when the files already say so, as they do before the first release.
-  git("commit", "-q", "--allow-empty", "-m", releaseTitle(version));
+  git("add", ...files);
+  // Not `feat`: this commit is on top of the last release's work, so it would
+  // count towards the release after this one.
+  git("commit", "-q", "-m", `chore(release): ${version}`);
   return git("rev-parse", "HEAD");
 }
