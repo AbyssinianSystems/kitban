@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -60,6 +61,39 @@ impl SettingsFile {
     pub fn save(&self, settings: &Settings) -> io::Result<()> {
         replace(&self.0, &serde_json::to_vec_pretty(settings)?)
     }
+
+    /// Copies the file to `settings.json.bad` beside it, or to `.bad2` and so on
+    /// when earlier copies are there. Does nothing if there is no file.
+    pub fn back_up(&self) -> io::Result<()> {
+        let content = match fs::read(&self.0) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            content => content?,
+        };
+        let (path, mut copy) = self.new_backup()?;
+        let written = copy.write_all(&content).and_then(|()| copy.sync_all());
+        if written.is_err() {
+            // Half a copy is no use, and the original is still there.
+            drop(copy);
+            let _ = fs::remove_file(path);
+        }
+        written
+    }
+
+    /// Creates the first backup file whose name is free.
+    fn new_backup(&self) -> io::Result<(PathBuf, fs::File)> {
+        let mut number = 1;
+        loop {
+            let mut path = self.0.clone().into_os_string();
+            path.push(".bad");
+            if number > 1 {
+                path.push(number.to_string());
+            }
+            match fs::File::create_new(&path) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
+                file => return Ok((path.into(), file?)),
+            }
+        }
+    }
 }
 
 /// Writes a file beside the old one and swaps it in, so a crash cannot leave
@@ -102,5 +136,21 @@ mod tests {
             file.save(&settings).unwrap();
             assert_eq!(file.load().unwrap(), settings);
         }
+    }
+
+    #[test]
+    fn a_backup_never_replaces_an_earlier_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        let file = SettingsFile::new(&path);
+        file.back_up().unwrap();
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+        for content in ["first", "second"] {
+            fs::write(&path, content).unwrap();
+            file.back_up().unwrap();
+        }
+        let read = |name| fs::read_to_string(folder.path().join(name)).unwrap();
+        assert_eq!(read("settings.json.bad"), "first");
+        assert_eq!(read("settings.json.bad2"), "second");
     }
 }
