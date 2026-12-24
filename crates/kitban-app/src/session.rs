@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -75,6 +76,9 @@ pub struct Session {
     column_order: ColumnOrder,
     /// Why the settings could not be read or kept.
     settings_error: Option<SharedString>,
+    /// Copies of unreadable settings files that a save has replaced. Named on
+    /// screen until Kitban closes, because nothing else leads to them.
+    settings_backups: Vec<PathBuf>,
     /// What the user set since the last save that worked.
     unsaved_settings: Vec<SettingChange>,
     today: Date,
@@ -145,6 +149,7 @@ impl Session {
             columns: settings.columns(),
             column_order: settings.column_order(),
             settings_error,
+            settings_backups: vec![],
             unsaved_settings: vec![],
             today,
             token: None,
@@ -658,7 +663,7 @@ impl Session {
         }
         let shell = cx.new(|cx| Shell::new(board, source, today, cx));
         shell.update(cx, |shell, cx| {
-            shell.set_settings_error(self.settings_error.clone(), cx);
+            shell.set_settings_problems(self.settings_problems(), cx);
         });
         cx.subscribe(&shell, |this, shell, event, cx| match event {
             ShellEvent::ChooseProjects if this.token.is_none() => {
@@ -717,16 +722,32 @@ impl Session {
         };
         self.unsaved_settings.push(change);
         let held = Settings::new(&self.columns, &self.column_order, IconSet::current(cx));
-        let saved = file.change(&self.unsaved_settings, held);
-        if saved.is_ok() {
-            self.unsaved_settings.clear();
+        match file.change(&self.unsaved_settings, held) {
+            Ok(backup) => {
+                self.unsaved_settings.clear();
+                self.settings_error = None;
+                if let Some(backup) = backup
+                    && !self.settings_backups.contains(&backup)
+                {
+                    self.settings_backups.push(backup);
+                }
+            }
+            Err(error) => {
+                self.settings_error = Some(format!("Your settings were not saved: {error}").into());
+            }
         }
-        self.settings_error = saved
-            .err()
-            .map(|error| format!("Your settings were not saved: {error}").into());
         shell.update(cx, |shell, cx| {
-            shell.set_settings_error(self.settings_error.clone(), cx);
+            shell.set_settings_problems(self.settings_problems(), cx);
         });
+    }
+
+    /// What went wrong with the settings, in words for the user.
+    fn settings_problems(&self) -> Vec<SharedString> {
+        let backups = self.settings_backups.iter().map(|backup| {
+            let place = backup.display();
+            format!("Your old settings could not be read. They were kept in {place}").into()
+        });
+        self.settings_error.iter().cloned().chain(backups).collect()
     }
 
     /// Makes a GitHub call the work in progress, see [`Self::call`]. `done` gets

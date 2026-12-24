@@ -137,22 +137,32 @@ impl SettingsFile {
     /// Makes `changes` to the settings in the file as they are now, which
     /// another copy of Kitban may have saved. If the file is missing or
     /// unreadable, they are made to `held` instead, after a backup of an
-    /// unreadable one.
-    pub fn change(&self, changes: &[SettingChange], held: Settings) -> io::Result<()> {
-        let mut settings = match self.read() {
-            Ok(saved) => saved.unwrap_or(held),
+    /// unreadable one. Returns where that backup is, if the file was replaced.
+    pub fn change(&self, changes: &[SettingChange], held: Settings) -> io::Result<Option<PathBuf>> {
+        let (mut settings, backup) = match self.read() {
+            Ok(saved) => (saved.unwrap_or(held), None),
             Err(_) => {
-                self.back_up().map_err(|error| {
+                let backup = self.back_up().map_err(|error| {
                     let problem = format!("the unreadable file could not be backed up: {error}");
                     io::Error::new(error.kind(), problem)
                 })?;
-                held
+                (held, backup)
             }
         };
         for change in changes {
             settings.apply(change);
         }
-        self.save(&settings)
+        match (self.save(&settings), backup) {
+            (Ok(()), backup) => Ok(backup),
+            (Err(error), None) => Err(error),
+            (Err(error), Some(backup)) => {
+                let problem = format!(
+                    "{error}. The unreadable file is still there, with a copy in {}",
+                    backup.display()
+                );
+                Err(io::Error::new(error.kind(), problem))
+            }
+        }
     }
 
     fn save(&self, settings: &Settings) -> io::Result<()> {
@@ -160,11 +170,11 @@ impl SettingsFile {
     }
 
     /// Copies the file to `settings.json.bad` beside it, or to `.bad2` and so on
-    /// when other copies are there. Does nothing if there is no file, or if one
-    /// of those copies is the same.
-    fn back_up(&self) -> io::Result<()> {
+    /// when other copies are there, and returns where the copy is. Makes none if
+    /// there is no file, or if one of those copies is the same.
+    fn back_up(&self) -> io::Result<Option<PathBuf>> {
         let content = match fs::read(&self.0) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             content => content?,
         };
         let mut number = 1;
@@ -174,10 +184,11 @@ impl SettingsFile {
             if number > 1 {
                 path.push(number.to_string());
             }
+            let path = PathBuf::from(path);
             match fs::File::create_new(&path) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     if fs::read(&path).is_ok_and(|earlier| earlier == content) {
-                        return Ok(());
+                        return Ok(Some(path));
                     }
                     number += 1;
                 }
@@ -185,12 +196,13 @@ impl SettingsFile {
             }
         };
         let written = copy.write_all(&content).and_then(|()| copy.sync_all());
-        if written.is_err() {
+        if let Err(error) = written {
             // Half a copy is no use, and the original is still there.
             drop(copy);
             let _ = fs::remove_file(path);
+            return Err(error);
         }
-        written
+        Ok(Some(path))
     }
 }
 
@@ -246,11 +258,15 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("settings.json");
         let file = SettingsFile::new(&path);
-        file.back_up().unwrap();
+        assert_eq!(file.back_up().unwrap(), None);
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
-        for content in ["first", "second", "second"] {
+        for (content, name) in [
+            ("first", "settings.json.bad"),
+            ("second", "settings.json.bad2"),
+            ("second", "settings.json.bad2"),
+        ] {
             fs::write(&path, content).unwrap();
-            file.back_up().unwrap();
+            assert_eq!(file.back_up().unwrap(), Some(folder.path().join(name)));
         }
         let read = |name| fs::read_to_string(folder.path().join(name)).unwrap();
         assert_eq!(read("settings.json.bad"), "first");

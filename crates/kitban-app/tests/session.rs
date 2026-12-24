@@ -495,14 +495,29 @@ fn changing_a_setting_keeps_a_copy_of_unreadable_settings(cx: &mut TestAppContex
     click(cx, window, "sample");
     click(cx, window, "show-settings");
     click(cx, window, "Color");
-    click(cx, window, "Solid");
-
     let backup = folder.path().join("settings.json.bad");
-    assert_eq!(std::fs::read_to_string(backup).unwrap(), broken);
+    let kept_in = |backup: &Path| {
+        let place = backup.display();
+        format!("Your old settings could not be read. They were kept in {place}")
+    };
+    assert_eq!(problems(cx, window), kept_in(&backup));
+
+    click(cx, window, "Solid");
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), broken);
     assert_eq!(read_json(&path)["icons"], "solid");
-    assert!(!shows(cx, window, "problems"));
-    // Only the first change makes a copy.
+    // Only the first change makes a copy, and its name stays on screen.
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+    assert_eq!(problems(cx, window), kept_in(&backup));
+
+    // A second copy does not hide the first.
+    std::fs::write(&path, "{ oops").unwrap();
+    click(cx, window, "Color");
+    let second = folder.path().join("settings.json.bad2");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), "{ oops");
+    assert_eq!(
+        problems(cx, window),
+        [kept_in(&backup), kept_in(&second)].join("\n")
+    );
 }
 
 #[gpui_kit::test]
@@ -521,9 +536,11 @@ fn settings_mended_after_a_failed_save_are_kept(cx: &mut TestAppContext) {
     let draft = folder.path().join("settings.json.new");
     std::fs::create_dir(&draft).unwrap();
     click(cx, window, "Color");
-    assert!(shows(cx, window, "problems"));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
     let backup = folder.path().join("settings.json.bad");
+    let problem = problems(cx, window);
+    assert!(problem.starts_with("Your settings were not saved: "));
+    assert!(problem.ends_with(&format!("with a copy in {}", backup.display())));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
     assert_eq!(std::fs::read_to_string(backup).unwrap(), broken);
 
     std::fs::remove_dir(&draft).unwrap();

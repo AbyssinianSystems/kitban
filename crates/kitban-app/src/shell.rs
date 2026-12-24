@@ -103,8 +103,8 @@ pub struct Shell {
     filters: Option<Entity<FilterBar>>,
     /// Whether the projects or filter changed since `filters` was last synced.
     filters_stale: bool,
-    /// Why settings could not be read or kept, in words for the user.
-    settings_error: Option<SharedString>,
+    /// What went wrong with the settings, in words for the user.
+    settings_problems: Vec<SharedString>,
 }
 
 impl Shell {
@@ -132,7 +132,7 @@ impl Shell {
             timeline: TimelineView::default(),
             filters: None,
             filters_stale: true,
-            settings_error: None,
+            settings_problems: vec![],
         }
     }
 
@@ -151,8 +151,8 @@ impl Shell {
         self.board.read(cx).workspace()
     }
 
-    pub fn set_settings_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
-        self.settings_error = error;
+    pub fn set_settings_problems(&mut self, problems: Vec<SharedString>, cx: &mut Context<Self>) {
+        self.settings_problems = problems;
         cx.notify();
     }
 
@@ -299,7 +299,7 @@ impl Shell {
         if let Source::GitHub(progress) = &self.source {
             problems.extend(progress.unmoved.clone());
         }
-        problems.extend(self.settings_error.clone());
+        problems.extend(self.settings_problems.clone());
         (!problems.is_empty()).then(|| {
             warning_box()
                 .id("problems")
