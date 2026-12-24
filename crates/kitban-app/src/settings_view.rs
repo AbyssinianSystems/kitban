@@ -1,7 +1,7 @@
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Div, div, px};
+use gpui_kit::{ClickEvent, Context, Div, div, px};
 use kitban_core::Workspace;
 
 use crate::controls::panel;
@@ -50,6 +50,9 @@ fn section(title: &'static str, about: &'static str) -> Div {
 
 fn icon_sets(cx: &Context<Shell>) -> impl IntoElement + use<> {
     let current = IconSet::current(cx);
+    // A radio ignores a click while it is selected, but the file may have a set
+    // that this window does not show.
+    let save_again = || cx.listener(move |this, _: &ClickEvent, _, cx| this.set_icons(current, cx));
     let choices = IconSet::ALL.map(|set| {
         Radio::new(set.name())
             .when(set != IconSet::ALL[0], |this| {
@@ -61,6 +64,10 @@ fn icon_sets(cx: &Context<Shell>) -> impl IntoElement + use<> {
             .w_full()
             .h(px(52.))
             .px_4()
+            .when(set == current, |this| {
+                // Not `Radio::on_click`, which is the one that does nothing.
+                StatefulInteractiveElement::on_click(this, save_again())
+            })
             .child(
                 h_flex()
                     .justify_between()

@@ -741,11 +741,36 @@ impl Session {
 
     /// What went wrong with the settings, in words for the user.
     fn settings_problems(&self) -> Vec<SharedString> {
+        let given_up = self.unsaved_settings.given_up().iter().map(|change| {
+            let (choice, again) = match change {
+                SettingChange::Icons(icons) => {
+                    let name = icons.name();
+                    (format!("The {name} icons were"), format!("click {name}"))
+                }
+                SettingChange::Column { status, column } => (
+                    format!("The column {column} for {status} was"),
+                    "choose it".into(),
+                ),
+                SettingChange::ColumnOrder(_) => {
+                    ("Your column order was".into(), "move a column".into())
+                }
+            };
+            format!(
+                "{choice} not saved, because another copy of Kitban changed that setting \
+                 since. To use your choice anyway, {again} again."
+            )
+            .into()
+        });
         let backups = self.settings_backups.iter().map(|backup| {
             let place = backup.display();
             format!("Your old settings could not be read. They were kept in {place}").into()
         });
-        self.settings_error.iter().cloned().chain(backups).collect()
+        self.settings_error
+            .iter()
+            .cloned()
+            .chain(given_up)
+            .chain(backups)
+            .collect()
     }
 
     /// Makes a GitHub call the work in progress, see [`Self::call`]. `done` gets

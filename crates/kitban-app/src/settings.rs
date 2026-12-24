@@ -115,10 +115,26 @@ pub enum SettingChange {
     Icons(IconSet),
 }
 
+impl SettingChange {
+    /// Whether `other` is about the same setting, whatever was picked.
+    fn same_setting(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Column { status: one, .. }, Self::Column { status: other, .. }) => {
+                one.trim().to_lowercase() == other.trim().to_lowercase()
+            }
+            (Self::ColumnOrder(_), Self::ColumnOrder(_)) | (Self::Icons(_), Self::Icons(_)) => true,
+            _ => false,
+        }
+    }
+}
+
 /// Changes to make again with the next one, because saving them failed.
 #[derive(Debug, Default)]
 pub struct UnsavedChanges {
     changes: Vec<SettingChange>,
+    /// Changes given up for a newer choice in the file, while the window still
+    /// shows them. At most one for each setting.
+    given_up: Vec<SettingChange>,
     /// The settings file as last read or saved, to notice what another copy of
     /// Kitban saves after a change failed.
     seen: Settings,
@@ -129,16 +145,36 @@ impl UnsavedChanges {
     pub fn new(seen: Settings) -> Self {
         Self {
             changes: vec![],
+            given_up: vec![],
             seen,
         }
     }
 
+    /// The changes that will not be made again, because the file has a newer
+    /// choice that this window does not show.
+    pub fn given_up(&self) -> &[SettingChange] {
+        &self.given_up
+    }
+
     /// Takes note of what the file has now, and gives up the changes to settings
-    /// that are different since the last look.
-    fn see(&mut self, saved: &Settings) {
-        self.changes
-            .retain(|change| saved.agrees_with(&self.seen, change));
-        self.seen = saved.clone();
+    /// that are different since the last look. `held` is what the window shows.
+    fn see(&mut self, saved: &Settings, held: &Settings) {
+        let seen = std::mem::replace(&mut self.seen, saved.clone());
+        let (kept, given_up) = std::mem::take(&mut self.changes)
+            .into_iter()
+            .partition(|change| saved.agrees_with(&seen, change));
+        self.changes = kept;
+        for change in given_up {
+            self.forget_given_up(&change);
+            self.given_up.push(change);
+        }
+        self.given_up
+            .retain(|change| !saved.agrees_with(held, change));
+    }
+
+    /// Drops what was given up for the setting that `change` is about.
+    fn forget_given_up(&mut self, change: &SettingChange) {
+        self.given_up.retain(|other| !other.same_setting(change));
     }
 }
 
@@ -186,18 +222,19 @@ impl SettingsFile {
     ) -> io::Result<Option<PathBuf>> {
         let saved = self.read();
         if let Ok(Some(saved)) = &saved {
-            unsaved.see(saved);
+            unsaved.see(saved, &held);
         }
         // The user picked this one just now, so it is the newest.
+        unsaved.forget_given_up(&change);
         unsaved.changes.push(change);
         let (mut settings, backup) = match saved {
-            Ok(saved) => (saved.unwrap_or(held), None),
+            Ok(saved) => (saved.unwrap_or_else(|| held.clone()), None),
             Err(_) => {
                 let backup = self.back_up().map_err(|error| {
                     let problem = format!("the unreadable file could not be backed up: {error}");
                     io::Error::new(error.kind(), problem)
                 })?;
-                (held, backup)
+                (held.clone(), backup)
             }
         };
         for change in &unsaved.changes {
@@ -205,7 +242,8 @@ impl SettingsFile {
         }
         match (self.save(&settings), backup) {
             (Ok(()), backup) => {
-                *unsaved = UnsavedChanges::new(settings);
+                unsaved.changes.clear();
+                unsaved.see(&settings, &held);
                 Ok(backup)
             }
             (Err(error), None) => Err(error),
@@ -403,6 +441,81 @@ mod tests {
         assert_eq!(settings.icons(), IconSet::Color);
         let settings = retry(change, solid, &["{ oops"], r#"{"icons": "cat"}"#);
         assert_eq!(settings.icons(), IconSet::Cat);
+    }
+
+    #[test]
+    fn a_change_is_given_up_until_the_window_and_the_file_agree() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        let file = SettingsFile::new(&path);
+        let draft = folder.path().join("settings.json.new");
+        let ready = |status: &str, column: &str| SettingChange::Column {
+            status: status.into(),
+            column: column.into(),
+        };
+        let order = |names: [&str; 2]| names.into_iter().collect::<ColumnOrder>();
+        let before = r#"{"columns": {}, "column_order": ["todo", "done"]}"#;
+        let newer = r#"{"columns": {"ready": "Done"}, "column_order": ["done", "ready", "todo"],
+            "icons": "solid"}"#;
+        let picked = [
+            ready("Ready", "Todo"),
+            SettingChange::ColumnOrder(order(["done", "todo"])),
+            SettingChange::Icons(IconSet::Color),
+        ];
+        // What a window shows after each pick.
+        let shown = |changes: &[SettingChange]| {
+            let mut held = load(before);
+            changes.iter().for_each(|change| held.apply(change));
+            held
+        };
+        let fail_all = || {
+            let mut unsaved = UnsavedChanges::new(load(before));
+            fs::write(&path, before).unwrap();
+            fs::create_dir(&draft).unwrap();
+            for (index, change) in picked.iter().enumerate() {
+                let held = shown(&picked[..=index]);
+                assert!(file.change(change.clone(), &mut unsaved, held).is_err());
+            }
+            assert!(unsaved.given_up().is_empty());
+            unsaved
+        };
+        let other = ready("Idea", "Todo");
+        let held = shown(&[&picked[..], std::slice::from_ref(&other)].concat());
+
+        // A save that fails gives them up too.
+        let mut unsaved = fail_all();
+        fs::write(&path, newer).unwrap();
+        assert!(
+            file.change(other.clone(), &mut unsaved, held.clone())
+                .is_err()
+        );
+        assert_eq!(unsaved.given_up(), picked);
+        fs::remove_dir(&draft).unwrap();
+        file.change(other.clone(), &mut unsaved, held.clone())
+            .unwrap();
+        assert_eq!(unsaved.given_up(), picked);
+
+        // Picking a setting again settles that one only.
+        let again = ready("ready", "Doing");
+        file.change(again, &mut unsaved, held.clone()).unwrap();
+        assert_eq!(unsaved.given_up(), &picked[1..]);
+        let again = SettingChange::ColumnOrder(order(["todo", "done"]));
+        file.change(again, &mut unsaved, held.clone()).unwrap();
+        assert_eq!(unsaved.given_up(), &picked[2..]);
+
+        // Without a file, what the window shows is saved, given up or not.
+        fs::remove_file(&path).unwrap();
+        file.change(other.clone(), &mut unsaved, held.clone())
+            .unwrap();
+        assert_eq!(file.load().unwrap().icons(), IconSet::Color);
+        assert!(unsaved.given_up().is_empty());
+
+        // The newer choice is the same one, so nothing was lost.
+        let mut unsaved = fail_all();
+        fs::remove_dir(&draft).unwrap();
+        fs::write(&path, serde_json::to_string(&shown(&picked)).unwrap()).unwrap();
+        file.change(other, &mut unsaved, held).unwrap();
+        assert!(unsaved.given_up().is_empty());
     }
 
     #[test]

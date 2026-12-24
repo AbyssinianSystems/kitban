@@ -352,6 +352,61 @@ fn two_open_copies_keep_each_others_settings(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn the_selected_icons_can_be_saved_over_another_choice(cx: &mut TestAppContext) {
+    // The icons at launch, those saved since, and the selected ones to click.
+    for (at_launch, since, selected, saved) in [
+        ("solid", "color", "Solid", "solid"),
+        // From a newer Kitban, and shown as cats.
+        ("neon", "neon", "Cat", "cat"),
+    ] {
+        for keyboard in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("settings.json");
+            let write = |icons: &str| {
+                let settings = json!({"columns": {"Backlog": "Todo"}, "icons": icons});
+                std::fs::write(&path, settings.to_string()).unwrap();
+            };
+            write(at_launch);
+            let files = with_settings(SettingsFile::new(&path));
+            let window = open_with(cx, &stand_in(vec![]), files);
+            click(cx, window, "sample");
+            click(cx, window, "show-settings");
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                for icons in ["Cat", "Solid", "Color"] {
+                    let is_selected = window.find(icons).selected();
+                    assert_eq!(is_selected, Some(icons == selected), "{icons}");
+                }
+            })
+            .unwrap();
+
+            write(since);
+            if keyboard {
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    // Tab stops at the selected icons, not at the others.
+                    for _ in 0..20 {
+                        if window.find(selected).focused() != Some(true) {
+                            window.press("tab", cx);
+                        }
+                    }
+                    assert_eq!(window.find(selected).focused(), Some(true));
+                    window.press("space", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            } else {
+                click(cx, window, selected);
+            }
+            assert_eq!(
+                read_json(&path),
+                json!({"columns": {"Backlog": "Todo"}, "icons": saved})
+            );
+        }
+    }
+}
+
 /// Drags `header` to the left half of the column `before`.
 fn drag_column(
     cx: &mut TestAppContext,
@@ -579,10 +634,23 @@ fn a_change_that_was_not_saved_gives_way_only_to_a_newer_choice(cx: &mut TestApp
 
         std::fs::write(&path, saved.to_string()).unwrap();
         send_in_review_to_in_progress(cx, window);
-        assert!(!shows(cx, window, "problems"));
         let now = read_json(&path);
         assert_eq!(now["icons"], icons);
         assert_eq!(now["columns"]["in review"], "In progress");
+        if icons == "color" {
+            assert!(!shows(cx, window, "problems"));
+            continue;
+        }
+
+        // The window still shows Color, so the user is told until they pick again.
+        let told = "The Color icons were not saved, because another copy of Kitban changed \
+                    that setting since. To use your choice anyway, click Color again.";
+        assert_eq!(problems(cx, window), told);
+        send_in_review_to_in_progress(cx, window);
+        assert_eq!(problems(cx, window), told);
+        click(cx, window, "Color");
+        assert!(!shows(cx, window, "problems"));
+        assert_eq!(read_json(&path)["icons"], "color");
     }
 }
 
