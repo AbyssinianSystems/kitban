@@ -1271,3 +1271,54 @@ fn moving_a_draft_does_not_look_for_an_issue(cx: &mut TestAppContext) {
     wait(cx, 10);
     assert_eq!(server.count(), 5);
 }
+
+#[gpui_kit::test]
+fn a_closed_issue_is_marked_in_every_open_project(cx: &mut TestAppContext) {
+    let mut other = with_issue("OPEN");
+    let cards = &mut other["data"]["node"]["items"]["nodes"];
+    cards[0]["id"] = json!("x");
+    cards.as_array_mut().unwrap().truncate(1);
+    let server = stand_in(vec![
+        (200, "", code()),
+        (
+            200,
+            "",
+            json!({"access_token": "token-1", "scope": MAY_MOVE}),
+        ),
+        (200, "", projects_named(&["P1", "P2"])),
+        // Either project may get either answer.
+        (200, "", with_issue("OPEN")),
+        (200, "", other),
+        moved(),
+        now("CLOSED"),
+    ]);
+    let window = open(cx, &server);
+    sign_in(cx, window);
+    click(cx, window, "project-P1");
+    click(cx, window, "project-P2");
+    click(cx, window, "open-projects");
+    drag(cx, window, "card-a", "card-c", 0.8);
+    cx.run_until_parked();
+    assert!(!shows(cx, window, "closed-x"));
+    wait(cx, 2);
+    assert!(shows(cx, window, "closed-x"));
+    assert!(!shows(cx, window, "closed-a"), "in Done");
+}
+
+#[gpui_kit::test]
+fn a_sign_in_that_ends_before_the_look_at_an_issue_is_noticed(cx: &mut TestAppContext) {
+    let answers = vec![
+        (200, "", with_issue("OPEN")),
+        moved(),
+        (401, "", json!({"message": "Bad credentials"})),
+    ];
+    let (server, window) = open_plan(cx, MAY_MOVE, answers);
+    click(cx, window, "refresh");
+    drag(cx, window, "card-a", "card-c", 0.8);
+    cx.run_until_parked();
+    assert!(!shows(cx, window, "sign-in"));
+    wait(cx, 2);
+    assert!(shows(cx, window, "sign-in"));
+    wait(cx, 60);
+    assert_eq!(server.count(), 7);
+}

@@ -72,6 +72,21 @@ pub struct Item {
     pub closed: bool,
 }
 
+impl Project {
+    /// Notes whether the issue or pull request `reference` is closed. Returns
+    /// whether that is news.
+    pub fn set_closed(&mut self, reference: &str, closed: bool) -> bool {
+        let mut changed = false;
+        for item in &mut self.items {
+            if item.reference.as_deref() == Some(reference) && item.closed != closed {
+                item.closed = closed;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
 /// An item together with the project it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Card<'a> {

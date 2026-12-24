@@ -70,6 +70,8 @@ struct Load {
     project: ProjectSummary,
     /// How many cards had been moved in the project when this started.
     moves_before: usize,
+    /// How many of `states_read` there were when this started.
+    states_before: usize,
     result: Task<Result<LoadedProject, Error>>,
 }
 
@@ -125,6 +127,9 @@ pub struct Session {
     /// Finds out whether the issues of cards that were moved are now closed. A
     /// later move of the same card starts over.
     state_checks: HashMap<ItemId, Task<()>>,
+    /// The issues those checks read while projects were loading, by reference,
+    /// and whether each was closed. What loads may be from before that.
+    states_read: Vec<(String, bool)>,
 }
 
 enum Stage {
@@ -178,6 +183,7 @@ impl Session {
             loaders: vec![],
             mover: Task::ready(()),
             state_checks: HashMap::new(),
+            states_read: vec![],
         };
         session.restore(cx);
         session
@@ -330,6 +336,7 @@ impl Session {
         self.loaders.clear();
         self.loading.clear();
         self.queue.clear();
+        self.states_read.clear();
     }
 
     fn list_projects(&mut self, cx: &mut Context<Self>) {
@@ -410,11 +417,12 @@ impl Session {
                 let Load {
                     project,
                     moves_before,
+                    states_before,
                     result,
                 } = load;
                 let result = result.await;
                 this.update(cx, |this, cx| {
-                    this.finish_loading(project, moves_before, result, cx);
+                    this.finish_loading(project, moves_before, states_before, result, cx);
                 })
                 .ok();
             }
@@ -432,6 +440,7 @@ impl Session {
         let result = self.call(move |github, token| github.load_project(token, &id), cx)?;
         Some(Load {
             moves_before: self.move_count(&project.id),
+            states_before: self.states_read.len(),
             project,
             result,
         })
@@ -445,6 +454,7 @@ impl Session {
         &mut self,
         project: ProjectSummary,
         moves_before: usize,
+        states_before: usize,
         result: Result<LoadedProject, Error>,
         cx: &mut Context<Self>,
     ) {
@@ -455,7 +465,10 @@ impl Session {
         }
         self.loading.retain(|loading| *loading != project.id);
         match result {
-            Ok(loaded) => {
+            Ok(mut loaded) => {
+                for (reference, closed) in self.states_read.iter().skip(states_before) {
+                    loaded.project.set_closed(reference, *closed);
+                }
                 self.loaded
                     .retain(|earlier| earlier.project.id != project.id);
                 self.loaded.push(loaded);
@@ -472,6 +485,7 @@ impl Session {
             Err(error) => self.report(self.explain(&error, &project.title)),
         }
         if self.loading.is_empty() {
+            self.states_read.clear();
             self.keep_projects();
         }
         self.show_loaded(cx);
@@ -612,16 +626,16 @@ impl Session {
         let Some(item) = items().find(|item| item.id == *id) else {
             return;
         };
+        let Some(reference) = item.reference.clone() else {
+            return;
+        };
         // The same issue can be on several of the open projects.
-        let reference = item.reference.clone();
         let mut changed = false;
         for loaded in &mut self.loaded {
-            for item in &mut loaded.project.items {
-                if item.reference == reference && item.closed != closed {
-                    item.closed = closed;
-                    changed = true;
-                }
-            }
+            changed |= loaded.project.set_closed(&reference, closed);
+        }
+        if !self.loading.is_empty() {
+            self.states_read.push((reference, closed));
         }
         if changed {
             self.keep_projects();
@@ -1258,5 +1272,89 @@ impl Render for Session {
             .child(title_bar().child(lockup()))
             .child(div().flex_1().min_h_0().w_full().child(content))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use serde_json::json;
+
+    use super::*;
+
+    /// A project as GitHub has it while issue `a` is open or closed.
+    fn plan(closed: bool) -> LoadedProject {
+        serde_json::from_value(json!({
+            "project": {
+                "id": "P1",
+                "title": "Plan",
+                "statuses": [],
+                "items": [{
+                    "id": "a",
+                    "kind": "Issue",
+                    "title": "a",
+                    "reference": "me/app#4",
+                    "closed": closed,
+                }],
+            },
+            "hidden_items": 0,
+            "loaded_at": "2027-03-10T08:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn a_load_from_before_an_issue_closed_does_not_open_it_again(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        // Nothing listens there, and nothing here waits for an answer.
+        let github = GitHub::with_urls("client-1", "http://127.0.0.1:9", "http://127.0.0.1:9");
+        let today = jiff::civil::date(2027, 3, 10);
+        let session = cx.new(|cx| Session::new(github, Files::default(), today, cx));
+        session.update(cx, |this, cx| {
+            let token = json!({
+                "access_token": "a",
+                "refresh_token": null,
+                "expires_at": null,
+                "private_items": false,
+            });
+            this.set_token(serde_json::from_value(token).unwrap(), cx);
+            this.chosen = vec![ProjectSummary {
+                id: ProjectId("P1".into()),
+                title: "Plan".into(),
+                owner: "me".into(),
+            }];
+            this.loaded = vec![plan(false)];
+            let issue = ItemId("a".into());
+            let closed = |this: &Session| this.loaded[0].project.items[0].closed;
+
+            this.reload(&ProjectId("P1".into()));
+            let early = this.next_load(cx).unwrap();
+            this.finish_state_check(&issue, Ok(Some(true)), cx);
+            assert!(closed(this));
+            let answer = Ok(plan(false));
+            this.finish_loading(
+                early.project,
+                early.moves_before,
+                early.states_before,
+                answer,
+                cx,
+            );
+            assert!(closed(this));
+
+            // A load that starts later knows better, for example that somebody
+            // opened the issue again.
+            this.reload(&ProjectId("P1".into()));
+            this.finish_state_check(&issue, Ok(Some(true)), cx);
+            let late = this.next_load(cx).unwrap();
+            let answer = Ok(plan(false));
+            this.finish_loading(
+                late.project,
+                late.moves_before,
+                late.states_before,
+                answer,
+                cx,
+            );
+            assert!(!closed(this));
+        });
     }
 }
