@@ -58,6 +58,11 @@ test("a dry run changes nothing", () => {
   for (const step of changing) assert.match(step, /^        if: inputs\.mode == 'release'$/m);
 });
 
+test("the tested commit is kept until the run succeeds, so that failed jobs can be re-run", () => {
+  assert.deepEqual(needs(release.cleanup), ["publish"]);
+  assert.doesNotMatch(release.cleanup, /^    if:/m);
+});
+
 test("only the job that can do no harm runs the branch's release config", () => {
   assert.match(release.plan, /plan\.mjs/);
   assert.doesNotMatch(release.plan, /id-token|: write|cache/);
