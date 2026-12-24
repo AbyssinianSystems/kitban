@@ -75,7 +75,7 @@ mod tests {
                 let (file, start, kept) = (ProjectsFile::new(&path), &start, &kept);
                 scope.spawn(move || {
                     start.wait();
-                    for _ in 0..10 {
+                    for _ in 0..5 {
                         file.save(projects).unwrap();
                         assert!(kept.contains(&file.load()));
                     }

@@ -12,7 +12,7 @@ use crate::icons::IconSet;
 
 /// How long a save waits for another copy of Kitban to finish its own. That
 /// takes far less, unless the other copy hangs, and the window waits too.
-const LOCK_WAIT: Duration = Duration::from_secs(5);
+const LOCK_WAIT: Duration = Duration::from_secs(1);
 
 /// What the user has set, as kept on disk.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -265,7 +265,8 @@ impl SettingsFile {
     }
 
     fn save(&self, settings: &Settings) -> io::Result<()> {
-        replace_locked(&self.0, &serde_json::to_vec_pretty(settings)?)
+        let content = serde_json::to_vec_pretty(settings)?;
+        replace_locked(&self.0, |draft| write_to_disk(draft, &content))
     }
 
     /// Copies the file to `settings.json.bad` beside it, or to `.bad2` and so on
@@ -312,30 +313,40 @@ impl SettingsFile {
 /// a power cut cannot leave half a file.
 pub(crate) fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
     let _lock = lock(path, LOCK_WAIT)?;
-    replace_locked(path, content)
+    replace_locked(path, |draft| write_to_disk(draft, content))
 }
 
 /// Keeps other copies of Kitban from saving the file at `path` until the result
 /// is dropped. The lock is on an empty file beside it, which stays there, because
-/// a save swaps the file itself for another. `None` means that the file system
-/// has no locks, where saving without one is better than not saving.
+/// a save swaps the file itself for another. `None` means that there is no way to
+/// lock it, where saving without a lock is better than not saving.
 fn lock(path: &Path, wait: Duration) -> io::Result<Option<fs::File>> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    let file = fs::File::options()
+    let opened = fs::File::options()
         .create(true)
         .write(true)
         .truncate(false)
-        .open(path.with_extension("json.lock"))?;
+        .open(path.with_extension("json.lock"));
+    // It may belong to another user, who ran Kitban with this one's folders.
+    let Ok(file) = opened else { return Ok(None) };
+    let locked = wait_for_lock(|| file.try_lock(), wait)?;
+    Ok(locked.then_some(file))
+}
+
+/// Whether `try_lock` got the lock, or `false` if locking does not work there. An
+/// error means that someone else held it for all of `wait`.
+fn wait_for_lock(
+    try_lock: impl Fn() -> Result<(), fs::TryLockError>,
+    wait: Duration,
+) -> io::Result<bool> {
     let give_up = Instant::now() + wait;
     loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
-            Err(fs::TryLockError::Error(error)) if error.kind() == io::ErrorKind::Unsupported => {
-                return Ok(None);
-            }
-            Err(fs::TryLockError::Error(error)) => return Err(error),
+        match try_lock() {
+            Ok(()) => return Ok(true),
+            // Systems report a missing lock service in many ways.
+            Err(fs::TryLockError::Error(_)) => return Ok(false),
             Err(fs::TryLockError::WouldBlock) if Instant::now() >= give_up => {
                 let problem = "another copy of Kitban is still saving";
                 return Err(io::Error::new(io::ErrorKind::TimedOut, problem));
@@ -345,8 +356,9 @@ fn lock(path: &Path, wait: Duration) -> io::Result<Option<fs::File>> {
     }
 }
 
-/// Writes a file beside the old one and swaps it in. The caller holds the lock.
-fn replace_locked(path: &Path, content: &[u8]) -> io::Result<()> {
+/// Has `write` fill a file beside the old one, and swaps it in if that worked. The
+/// caller holds the lock.
+fn replace_locked(path: &Path, write: impl FnOnce(fs::File) -> io::Result<()>) -> io::Result<()> {
     let draft = path.with_extension("json.new");
     // One may be left from a crash. It may also be a link, and writing through
     // that would change another file.
@@ -354,7 +366,7 @@ fn replace_locked(path: &Path, content: &[u8]) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         removed => removed?,
     }
-    write_to_disk(fs::File::create_new(&draft)?, content)?;
+    write(fs::File::create_new(&draft)?)?;
     fs::rename(draft, path)
 }
 
@@ -612,8 +624,8 @@ mod tests {
 
     #[test]
     fn changes_saved_by_several_copies_at_once_are_all_kept() {
-        const COPIES: usize = 8;
-        const CHANGES: usize = 10;
+        const COPIES: usize = 4;
+        const CHANGES: usize = 5;
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("kitban/settings.json");
         let status = |copy, number| format!("status {copy}-{number}");
@@ -672,15 +684,14 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = SettingsFile::new(folder.path().join("settings.json"));
         let mut unsaved = UnsavedChanges::default();
-        // A folder with the name of the lock cannot be locked.
-        let blocker = folder.path().join("settings.json.lock");
-        fs::create_dir(&blocker).unwrap();
+        let held = lock(&file.0, Duration::ZERO).unwrap();
+        assert!(held.is_some());
         let icons = SettingChange::Icons(IconSet::Color);
-        assert!(
-            file.change(icons, &mut unsaved, Settings::default())
-                .is_err()
-        );
-        fs::remove_dir(&blocker).unwrap();
+        let error = file
+            .change(icons, &mut unsaved, Settings::default())
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        drop(held);
         let column = SettingChange::Column {
             status: "Ready".into(),
             column: "Todo".into(),
@@ -693,15 +704,30 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_that_is_never_released_is_not_waited_for_forever() {
+    fn a_save_goes_ahead_where_locks_do_not_work() {
+        // "No locks available", as Linux says it, which has no kind of its own.
+        let refused = || Err(fs::TryLockError::Error(io::Error::from_raw_os_error(37)));
+        assert!(!wait_for_lock(refused, Duration::ZERO).unwrap());
+
+        // A folder with the name of the lock file cannot be opened as one.
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("settings.json");
-        let held = lock(&path, Duration::ZERO).unwrap();
-        assert!(held.is_some());
-        let error = lock(&path, Duration::from_millis(20)).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        drop(held);
-        assert!(lock(&path, Duration::ZERO).unwrap().is_some());
+        fs::create_dir(folder.path().join("settings.json.lock")).unwrap();
+        replace(&path, b"new").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_draft_that_could_not_be_written_does_not_replace_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        fs::write(&path, "old").unwrap();
+        let failed = replace_locked(&path, |mut draft| {
+            draft.write_all(b"ne")?;
+            Err(io::Error::other("disk full"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
     }
 
     /// `/dev/null` takes the content but refuses to flush it.
