@@ -177,18 +177,13 @@ impl Workspace {
         columns
     }
 
-    /// The columns that take a status of the item's own project.
-    pub fn columns_accepting(&self, item: &ItemId) -> Vec<ColumnKey> {
-        let Some((project, _)) = self.locate(item) else {
-            return vec![];
-        };
+    /// The columns that take the items of `project`: those one of its statuses
+    /// goes in.
+    pub fn columns_accepting(&self, project: &Project) -> Vec<ColumnKey> {
         self.board()
             .into_iter()
             .map(|column| column.key)
-            .filter(|key| {
-                key.status_in(&self.projects[project], &self.columns)
-                    .is_some()
-            })
+            .filter(|key| key.status_in(project, &self.columns).is_some())
             .collect()
     }
 
@@ -450,7 +445,7 @@ mod tests {
     #[test]
     fn a_column_the_project_lacks_refuses_the_item() {
         let mut workspace = workspace();
-        let accepted = workspace.columns_accepting(&item("a"));
+        let accepted = workspace.columns_accepting(&workspace.projects[0]);
         assert_eq!(accepted, ["Todo", "Doing", "Done"].map(ColumnKey::named));
 
         let original = workspace.clone();

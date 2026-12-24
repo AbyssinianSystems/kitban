@@ -3,19 +3,28 @@
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, TestAppContext, Window, WindowHandle, point, px, size,
+    App, AppContext as _, Entity, InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollDelta, TestAppContext, Window, WindowHandle, point, px,
+    size,
 };
 use jiff::civil::{Date, date};
 use kitban_app::{BoardView, sample_workspace};
+use kitban_core::{ItemId, Workspace};
 
 const TODAY: Date = date(2027, 3, 10);
 
 fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<BoardView>) {
+    open_with(sample_workspace(TODAY), cx)
+}
+
+fn open_with(
+    workspace: Workspace,
+    cx: &mut TestAppContext,
+) -> (WindowHandle<Root>, Entity<BoardView>) {
     cx.update(gpui_kit::init);
     let mut view = None;
     let window = cx.open_window(size(px(1280.), px(720.)), |window, cx| {
-        let board = cx.new(|_| BoardView::new(sample_workspace(TODAY)));
+        let board = cx.new(|_| BoardView::new(workspace));
         view = Some(board.clone());
         Root::new(board, window, cx)
     });
@@ -170,29 +179,144 @@ fn the_landing_mark_is_in_the_gap_where_the_column_will_go(cx: &mut TestAppConte
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         let from = window.find("column-header-Todo").bounds().center();
-        let press = MouseDownEvent {
-            position: from,
-            button: MouseButton::Left,
-            click_count: 1,
-            ..Default::default()
-        };
-        window.dispatch_event(press.to_platform_input(), cx);
+        press(window, from, cx);
         let done = window.find("column-Done").bounds();
         for (at, gap) in [(0.2, done.left() - px(4.)), (0.8, done.right() + px(4.))] {
             // The first move only starts the drag.
             for _ in 0..2 {
                 let position = inside(window, "column-Done", (at, 0.5));
-                let moved = MouseMoveEvent {
-                    position,
-                    pressed_button: Some(MouseButton::Left),
-                    ..Default::default()
-                };
-                window.dispatch_event(moved.to_platform_input(), cx);
-                window.render_frame(cx);
+                move_held(window, position, cx);
             }
             let mark = window.find("column-landing-Done").bounds();
             assert_eq!(mark.center().x, gap);
         }
+    })
+    .unwrap();
+}
+
+fn press(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
+    let event = MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 1,
+        ..Default::default()
+    };
+    window.dispatch_event(event.to_platform_input(), cx);
+    window.render_frame(cx);
+}
+
+fn move_held(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
+    let event = MouseMoveEvent {
+        position,
+        pressed_button: Some(MouseButton::Left),
+        ..Default::default()
+    };
+    window.dispatch_event(event.to_platform_input(), cx);
+    window.render_frame(cx);
+}
+
+fn release(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
+    let event = MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        ..Default::default()
+    };
+    window.dispatch_event(event.to_platform_input(), cx);
+    window.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn a_header_shows_that_it_is_held_until_it_is_let_go(cx: &mut TestAppContext) {
+    let (window, view) = open(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let held = |window: &mut Window| window.try_find("column-held-Todo").is_some();
+        let header = window.find("column-header-Todo").bounds();
+        assert!(!held(window));
+
+        press(window, header.center(), cx);
+        assert!(held(window), "before the pointer moves");
+        assert_eq!(window.find("column-held-Todo").bounds(), header);
+        assert!(window.try_find("column-held-Done").is_none());
+        release(window, header.center(), cx);
+        assert!(!held(window), "let go without a drag");
+
+        // Dropped on another column, and outside every column.
+        let done = window.find("column-Done").bounds().center();
+        for end in [done, point(px(2.), px(2.))] {
+            let start = window.find("column-header-Todo").bounds().center();
+            press(window, start, cx);
+            move_held(window, end, cx);
+            assert!(held(window), "while it is dragged");
+            release(window, end, cx);
+            assert!(!held(window), "dropped");
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        columns(cx, &view),
+        ["In progress", "In review", "Todo", "Done"]
+    );
+}
+
+/// The sample with 200 more cards in its first project's Todo, "many-0" first.
+fn many_cards() -> Workspace {
+    let mut workspace = sample_workspace(TODAY);
+    let items = &mut workspace.projects[0].items;
+    let card = items[0].clone();
+    items.extend((0..200).map(|index| {
+        let mut card = card.clone();
+        card.id = ItemId(format!("many-{index}"));
+        card
+    }));
+    workspace
+}
+
+#[gpui_kit::test]
+fn a_drag_draws_only_the_cards_in_view(cx: &mut TestAppContext) {
+    let (window, view) = open_with(many_cards(), cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let done = window.find("column-Done").bounds().center();
+        for dragged in ["column-header-Todo", "card-sign-in"] {
+            let start = window.find(dragged).bounds().center();
+            press(window, start, cx);
+            move_held(window, done, cx);
+            assert!(cx.has_active_drag());
+            assert!(window.try_find("card-sign-in").is_some());
+            assert!(window.try_find("card-many-100").is_none());
+            // Outside every column.
+            release(window, point(px(2.), px(2.)), cx);
+        }
+    })
+    .unwrap();
+
+    drag(cx, window, "column-header-Todo", "column-Done", (0.8, 0.5));
+    assert_eq!(
+        columns(cx, &view),
+        ["In progress", "In review", "Done", "Todo"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_long_column_scrolls_to_its_end_and_takes_a_card_there(cx: &mut TestAppContext) {
+    let (window, view) = open_with(many_cards(), cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        for _ in 0..200 {
+            window.scroll("column-Todo", ScrollDelta::Lines(point(0., -10.)), cx);
+        }
+    })
+    .unwrap();
+    // The other project's card is the last.
+    drag(cx, window, "card-drag", "card-many-199", (0.5, 0.8));
+    let todo = column(cx, &view, "Todo");
+    assert_eq!(todo[todo.len() - 3..], ["many-199", "drag", "outline"]);
+
+    // The column stayed where it was.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("card-many-199").is_some());
+        assert!(window.try_find("card-sign-in").is_none());
     })
     .unwrap();
 }

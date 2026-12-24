@@ -146,3 +146,14 @@ fn the_today_button_goes_back_without_moving_up_or_down(cx: &mut TestAppContext)
     .unwrap();
     assert_eq!(places(cx), (opened, row));
 }
+
+#[gpui_kit::test]
+fn the_wheel_moves_the_cards_of_the_column_under_it(cx: &mut TestAppContext) {
+    let window = open(cx);
+    let down = point(0., -2.);
+    let moved = scroll(cx, window, "column-Todo", down, "card-sign-in");
+    // As far as anything else scrolls: two lines of 26 pixels.
+    assert_eq!(moved, point(px(0.), px(-52.)));
+    let others = scroll(cx, window, "column-Todo", down, "card-drag");
+    assert_eq!(others, point(px(0.), px(0.)));
+}
