@@ -5,6 +5,7 @@ use std::{fs, io};
 
 use kitban_core::{ColumnMap, ColumnOrder};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::icons::IconSet;
 
@@ -17,7 +18,25 @@ pub struct Settings {
     /// Column names, with an empty one for the column of items without a status.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     column_order: Vec<String>,
-    pub icons: IconSet,
+    icons: SavedIcons,
+    /// Fields from a newer Kitban, kept so that saving does not drop them.
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
+}
+
+/// The icon set as the file names it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+enum SavedIcons {
+    Known(IconSet),
+    /// One from a newer Kitban, kept until the user picks another.
+    Unknown(String),
+}
+
+impl Default for SavedIcons {
+    fn default() -> Self {
+        Self::Known(IconSet::default())
+    }
 }
 
 impl Settings {
@@ -25,7 +44,8 @@ impl Settings {
         Self {
             columns: saved_columns(columns),
             column_order: saved_order(column_order),
-            icons,
+            icons: SavedIcons::Known(icons),
+            unknown: Map::new(),
         }
     }
 
@@ -35,6 +55,15 @@ impl Settings {
 
     pub fn column_order(&self) -> ColumnOrder {
         self.column_order.iter().collect()
+    }
+
+    /// The icon set to show, which is the default for one this version does not
+    /// know.
+    pub fn icons(&self) -> IconSet {
+        match self.icons {
+            SavedIcons::Known(icons) => icons,
+            SavedIcons::Unknown(_) => IconSet::default(),
+        }
     }
 
     fn apply(&mut self, change: &SettingChange) {
@@ -51,7 +80,7 @@ impl Settings {
                 order.keep_places_of(&self.column_order());
                 self.column_order = saved_order(&order);
             }
-            SettingChange::Icons(icons) => self.icons = *icons,
+            SettingChange::Icons(icons) => self.icons = SavedIcons::Known(*icons),
         }
     }
 }
@@ -190,10 +219,11 @@ mod tests {
     #[test]
     fn a_file_without_a_known_icon_set_gives_cats_and_keeps_its_columns() {
         let before_icons = load(r#"{"columns": {"Backlog": "Todo"}}"#);
-        assert_eq!(before_icons.icons, IconSet::Cat);
+        assert_eq!(before_icons.icons(), IconSet::Cat);
         assert!(!before_icons.columns.is_empty());
         let from_later = load(r#"{"columns": {"Backlog": "Todo"}, "icons": "neon"}"#);
-        assert_eq!(from_later, before_icons);
+        assert_eq!(from_later.icons(), IconSet::Cat);
+        assert_eq!(from_later.columns, before_icons.columns);
     }
 
     #[test]
