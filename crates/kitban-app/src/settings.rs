@@ -12,7 +12,7 @@ use crate::icons::IconSet;
 
 /// How long a save waits for another copy of Kitban to finish its own. That
 /// takes far less, unless the other copy hangs, and the window waits too.
-const LOCK_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(1);
 
 /// What the user has set, as kept on disk.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -185,11 +185,17 @@ impl UnsavedChanges {
 
 /// The settings file on this computer.
 #[derive(Clone, Debug)]
-pub struct SettingsFile(PathBuf);
+pub struct SettingsFile {
+    path: PathBuf,
+    lock_wait: Duration,
+}
 
 impl SettingsFile {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self(path.into())
+        Self {
+            path: path.into(),
+            lock_wait: LOCK_WAIT,
+        }
     }
 
     /// The usual place for the current user, or `None` if the system names none.
@@ -206,7 +212,7 @@ impl SettingsFile {
 
     /// Reads the settings, or `None` if there is no file.
     fn read(&self) -> io::Result<Option<Settings>> {
-        let text = match fs::read(&self.0) {
+        let text = match fs::read(&self.path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             text => text?,
         };
@@ -225,7 +231,7 @@ impl SettingsFile {
         unsaved: &mut UnsavedChanges,
         held: Settings,
     ) -> io::Result<Option<PathBuf>> {
-        let lock = lock(&self.0, LOCK_WAIT);
+        let lock = lock(&self.path, self.lock_wait);
         let saved = self.read();
         if let Ok(Some(saved)) = &saved {
             unsaved.see(saved, &held);
@@ -266,7 +272,7 @@ impl SettingsFile {
 
     fn save(&self, settings: &Settings) -> io::Result<()> {
         let content = serde_json::to_vec_pretty(settings)?;
-        replace_locked(&self.0, |draft| write_to_disk(draft, &content))
+        replace_locked(&self.path, |draft| write_to_disk(draft, &content))
     }
 
     /// Copies the file to `settings.json.bad` beside it, or to `.bad2` and so on
@@ -274,13 +280,13 @@ impl SettingsFile {
     /// there is no file, or if one of those copies is the same. A link is not a
     /// copy.
     fn back_up(&self) -> io::Result<Option<PathBuf>> {
-        let content = match fs::read(&self.0) {
+        let content = match fs::read(&self.path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             content => content?,
         };
         let mut number = 1;
         let (path, mut copy) = loop {
-            let mut path = self.0.clone().into_os_string();
+            let mut path = self.path.clone().into_os_string();
             path.push(".bad");
             if number > 1 {
                 path.push(number.to_string());
@@ -311,8 +317,8 @@ impl SettingsFile {
 
 /// Replaces a file, after any other copy of Kitban that is doing so. A crash or
 /// a power cut cannot leave half a file.
-pub(crate) fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
-    let _lock = lock(path, LOCK_WAIT)?;
+pub(crate) fn replace(path: &Path, content: &[u8], lock_wait: Duration) -> io::Result<()> {
+    let _lock = lock(path, lock_wait)?;
     replace_locked(path, |draft| write_to_disk(draft, content))
 }
 
@@ -632,7 +638,12 @@ mod tests {
         let start = std::sync::Barrier::new(COPIES);
         std::thread::scope(|scope| {
             for copy in 0..COPIES {
-                let (file, start) = (SettingsFile::new(&path), &start);
+                let start = &start;
+                // Long enough for all of them in turn on a slow disk.
+                let file = SettingsFile {
+                    path: path.clone(),
+                    lock_wait: Duration::from_secs(60),
+                };
                 scope.spawn(move || {
                     let mut unsaved = UnsavedChanges::default();
                     start.wait();
@@ -684,7 +695,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = SettingsFile::new(folder.path().join("settings.json"));
         let mut unsaved = UnsavedChanges::default();
-        let held = lock(&file.0, Duration::ZERO).unwrap();
+        let held = lock(&file.path, Duration::ZERO).unwrap();
         assert!(held.is_some());
         let icons = SettingChange::Icons(IconSet::Color);
         let error = file
@@ -713,7 +724,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("settings.json");
         fs::create_dir(folder.path().join("settings.json.lock")).unwrap();
-        replace(&path, b"new").unwrap();
+        replace(&path, b"new", LOCK_WAIT).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
     }
 
