@@ -1,6 +1,6 @@
 ## Why
 
-Part of #
+Closes #
 
 ## What
 

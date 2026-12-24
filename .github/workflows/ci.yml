@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    # The release workflow's own release/vX.Y.Z branches are left out.
+    # main is the next version, and release/X.Y one that is being finished.
     branches: [main, 'release/[0-9]*']
   pull_request:
 
@@ -10,25 +10,19 @@ permissions:
   contents: read
 
 concurrency:
-  # Only a newer push to the same pull request cancels a run. Every merge into a
-  # release branch keeps its own result, so a break can be traced to one commit.
+  # Only a newer push to the same pull request cancels a run. Every merge into main
+  # or a release branch keeps its own result, so a break can be traced to one commit.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
-    # Not on the release pull request: the Release workflow has already run
-    # these steps on its commit, on all three systems, and posts the results
-    # under this job's names. See release.yml.
-    if: ${{ !(github.base_ref == 'main' && startsWith(github.head_ref, 'release/v')) }}
     strategy:
       fail-fast: false
       matrix:
-        # macOS runs only on pull requests into main, where the ruleset requires it.
-        os: >-
-          ${{ fromJSON(github.base_ref == 'main'
-          && '["windows-latest", "ubuntu-24.04", "macos-latest"]'
-          || '["windows-latest", "ubuntu-24.04"]') }}
+        # Not macOS: it runs when a release branch is cut (mac-early.yml) and in
+        # the release build.
+        os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

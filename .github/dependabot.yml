@@ -1,9 +1,8 @@
-# Takes effect only from main. Point target-branch at each new release branch.
+# Takes effect only from main, and updates go to main, like all work.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
-    target-branch: release/0.1
     schedule:
       interval: weekly
     commit-message:
@@ -17,7 +16,6 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
-    target-branch: release/0.1
     schedule:
       interval: weekly
     commit-message:

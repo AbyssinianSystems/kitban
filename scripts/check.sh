@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Checks what changed since the open release branch: formatting, lints and tests of
+# Checks what changed since main, or the branch it is given: formatting, lints and tests of
 # the changed crates and the crates that use them. CI runs the full suite.
-# Usage: scripts/check.sh [base], for example scripts/check.sh origin/release/0.2
+# Usage: scripts/check.sh [base], for example scripts/check.sh origin/release/0.2 for
+# a fix that goes there
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-base=${1:-$(git for-each-ref --sort=-version:refname --count=1 \
-  --format='%(refname:short)' 'refs/remotes/origin/release/[0-9]*')}
-base=${base:-origin/main}
+base=${1:-origin/main}
 since=$(git merge-base "$base" HEAD)
 
 # Committed, uncommitted and new files.
