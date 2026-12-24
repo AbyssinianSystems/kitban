@@ -5,9 +5,12 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Div, DragMoveEvent, EventEmitter, ScrollHandle, SharedString, Window, div, px,
+    AnyElement, App, Context, Div, DragMoveEvent, EventEmitter, ScrollHandle, SharedString, Window,
+    div, px,
 };
-use kitban_core::{Card, Column, ColumnKey, Filter, ItemId, Move, Placement, Workspace};
+use kitban_core::{
+    Card, Column, ColumnKey, ColumnPlacement, Filter, ItemId, Move, Placement, Workspace,
+};
 
 use crate::card_parts::{Chip, Phase, assignees, days, number};
 use crate::icons::{KindIcon, StatusIcon};
@@ -25,6 +28,13 @@ struct DraggedCard {
     accepted_by: Vec<ColumnKey>,
 }
 
+/// What travels with the pointer while a column is dragged.
+#[derive(Clone)]
+struct DraggedColumn {
+    key: ColumnKey,
+    name: SharedString,
+}
+
 /// A drop predicate for `column`, which may lack a status the project needs.
 fn accepted_by(column: &ColumnKey) -> impl Fn(&dyn Any, &mut Window, &mut App) -> bool + 'static {
     let column = column.clone();
@@ -37,35 +47,70 @@ fn accepted_by(column: &ColumnKey) -> impl Fn(&dyn Any, &mut Window, &mut App) -
 
 impl Render for DraggedCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            // Drawn outside the window's content, so it does not inherit the font.
-            .font_family(cx.theme().font_family.clone())
-            .w(px(240.))
-            .p_3()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme::TEAL)
-            .bg(theme::ELEVATED)
-            .text_color(theme::TEXT)
-            .text_sm()
-            .font_medium()
-            .shadow_lg()
-            .child(self.title.clone())
+        under_pointer(cx).w(px(240.)).child(self.title.clone())
     }
 }
 
-/// Shows the cards and lets the user drag them. Emits each [`Move`] it made.
+/// A drop predicate for `column`, which takes every column but itself.
+fn takes_other_columns(
+    column: &ColumnKey,
+) -> impl Fn(&dyn Any, &mut Window, &mut App) -> bool + 'static {
+    let column = column.clone();
+    move |dragged, _, _| {
+        dragged
+            .downcast_ref::<DraggedColumn>()
+            .is_some_and(|dragged| dragged.key != column)
+    }
+}
+
+impl Render for DraggedColumn {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let icon = StatusIcon(Phase::of(&self.name));
+        under_pointer(cx)
+            .w(px(COLUMN_MIN_WIDTH))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(icon)
+            .child(div().min_w_0().truncate().child(self.name.clone()))
+    }
+}
+
+/// The box around whatever is dragged.
+fn under_pointer(cx: &App) -> Div {
+    div()
+        // Drawn outside the window's content, so it does not inherit the font.
+        .font_family(cx.theme().font_family.clone())
+        .p_3()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(theme::TEAL)
+        .bg(theme::ELEVATED)
+        .text_color(theme::TEXT)
+        .text_sm()
+        .font_medium()
+        .shadow_lg()
+}
+
+/// The user moved a column, which changed the workspace's column order.
+pub struct ColumnMoved;
+
+/// Shows the cards and lets the user drag them and the columns. Emits each
+/// [`Move`] of a card it made, and [`ColumnMoved`].
 pub struct BoardView {
     workspace: Workspace,
     /// Whether more projects are on their way.
     loading: bool,
     /// Whether a drop on the hovered card lands below it instead of above.
     drop_below: bool,
+    /// Whether a drop on the hovered column lands after it instead of before.
+    drop_after: bool,
     /// How far the row of columns is scrolled sideways.
     scroll: ScrollHandle,
 }
 
 impl EventEmitter<Move> for BoardView {}
+impl EventEmitter<ColumnMoved> for BoardView {}
 
 impl BoardView {
     pub fn new(workspace: Workspace) -> Self {
@@ -73,6 +118,7 @@ impl BoardView {
             workspace,
             loading: false,
             drop_below: false,
+            drop_after: false,
             scroll: ScrollHandle::new(),
         }
     }
@@ -111,10 +157,30 @@ impl BoardView {
         }
     }
 
+    fn drop_column(&mut self, dragged: &ColumnKey, onto: ColumnKey, cx: &mut Context<Self>) {
+        let placement = if self.drop_after {
+            ColumnPlacement::After(onto)
+        } else {
+            ColumnPlacement::Before(onto)
+        };
+        if self.workspace.move_column(dragged, &placement) {
+            cx.emit(ColumnMoved);
+            cx.notify();
+        }
+    }
+
     fn render_column(&self, column: &Column, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let end = Placement::EndOf(column.key.clone());
         let phase = Phase::of(column.name);
+        let dragged = DraggedColumn {
+            key: column.key.clone(),
+            name: column.name.to_string().into(),
+        };
         let header = h_flex()
+            .id(element_id("column-header", column.name))
+            .test_support()
+            .cursor_grab()
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .flex_none()
             .h(px(36.))
             .px_3()
@@ -143,7 +209,7 @@ impl BoardView {
             })
             .collect();
 
-        lane()
+        let lane = lane()
             .id(element_id("column", column.name))
             .test_support()
             .can_drop(accepted_by(&column.key))
@@ -166,6 +232,65 @@ impl BoardView {
                     .restrict_scroll_to_axis()
                     .children(cards)
                     .when(self.loading, |this| this.child(ghost_card())),
+            );
+        self.render_slot(column, lane.into_any_element(), cx)
+    }
+
+    /// The place of a column with half the gap on either side, so that a column
+    /// can be dropped anywhere along the board.
+    fn render_slot(
+        &self,
+        column: &Column,
+        lane: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let key = column.key.clone();
+        let group = element_id("column-drop", column.name);
+        let after = self.drop_after;
+        slot()
+            .id(element_id("column-slot", column.name))
+            .group(group.clone())
+            .relative()
+            .can_drop(takes_other_columns(&column.key))
+            // Every column hears every move, so only the one under the pointer
+            // decides which side the drop lands on.
+            .on_drag_move::<DraggedColumn>(cx.listener(
+                |this, event: &DragMoveEvent<DraggedColumn>, _, cx| {
+                    let bounds = event.bounds;
+                    if bounds.contains(&event.event.position) {
+                        let after = event.event.position.x > bounds.center().x;
+                        if this.drop_after != after {
+                            this.drop_after = after;
+                            cx.notify();
+                        }
+                    }
+                },
+            ))
+            .on_drop(cx.listener(move |this, dragged: &DraggedColumn, _, cx| {
+                this.drop_column(&dragged.key, key.clone(), cx);
+            }))
+            .child(lane)
+            .child(
+                div()
+                    .id(element_id("column-landing", column.name))
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(4.))
+                    .rounded(px(2.))
+                    // In the middle of the gap.
+                    .map(|bar| {
+                        if after {
+                            bar.right(px(-2.))
+                        } else {
+                            bar.left(px(-2.))
+                        }
+                    })
+                    .can_drop(takes_other_columns(&column.key))
+                    // Needed for the next line, as for cards.
+                    .drag_over::<DraggedColumn>(|style, _, _, _| style)
+                    .group_drag_over::<DraggedColumn>(group, |style| style.bg(theme::TEAL_BRIGHT)),
             )
     }
 
@@ -302,7 +427,10 @@ impl Render for BoardView {
             .map(|column| self.render_column(column, cx).into_any_element())
             .collect();
         if columns.is_empty() && self.loading {
-            let ghosts = || lane().pt_10().px_2().child(ghost_card()).into_any_element();
+            let ghosts = || {
+                let lane = lane().pt_10().px_2().child(ghost_card());
+                slot().child(lane).into_any_element()
+            };
             columns.extend((0..4).map(|_| ghosts()));
         }
 
@@ -314,9 +442,8 @@ impl Render for BoardView {
                     .id("columns")
                     .size_full()
                     .items_start()
-                    .px_3()
+                    .px_2()
                     .pb_3()
-                    .gap_2()
                     .overflow_x_scroll()
                     // Otherwise scrolling down in a column moves the board too.
                     .restrict_scroll_to_axis()
@@ -327,15 +454,20 @@ impl Render for BoardView {
     }
 }
 
-/// The space of one column.
-fn lane() -> Div {
-    v_flex()
+/// The space of one column and the gaps beside it.
+fn slot() -> Div {
+    div()
         .flex_grow(1.)
         .flex_shrink_0()
-        .flex_basis(px(COLUMN_MIN_WIDTH))
+        .flex_basis(px(COLUMN_MIN_WIDTH + 8.))
         .min_w_0()
         .h_full()
-        .rounded(px(12.))
+        .px_1()
+}
+
+/// A column without what is in it.
+fn lane() -> Div {
+    v_flex().size_full().rounded(px(12.))
 }
 
 /// Stands in for cards that are still loading.

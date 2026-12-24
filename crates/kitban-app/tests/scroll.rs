@@ -14,7 +14,7 @@ fn open(cx: &mut TestAppContext) -> WindowHandle<Root> {
     let today = date(2027, 3, 10);
     cx.open_window(size(px(640.), px(240.)), |window, cx| {
         let board = cx.new(|_| BoardView::new(sample_workspace(today)));
-        let shell = cx.new(|_| Shell::new(board, Source::Sample, today));
+        let shell = cx.new(|cx| Shell::new(board, Source::Sample, today, cx));
         Root::new(shell, window, cx)
     })
 }

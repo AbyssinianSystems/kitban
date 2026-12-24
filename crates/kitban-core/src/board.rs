@@ -16,6 +16,23 @@ impl ColumnKey {
         Self::Status(normalized(name))
     }
 
+    /// Tells the column apart from the others. Empty for the one of items
+    /// without a status.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::NoStatus => "",
+            Self::Status(name) => name,
+        }
+    }
+
+    /// The column that has this [`Self::name`].
+    pub(crate) fn from_name(name: &str) -> Self {
+        match name {
+            "" => Self::NoStatus,
+            name => Self::named(name),
+        }
+    }
+
     pub(crate) fn of(card: &Card, columns: &ColumnMap) -> Self {
         card.status().map_or(Self::NoStatus, |status| {
             Self::named(columns.column(&status.name))
@@ -115,8 +132,9 @@ impl Project {
 }
 
 impl Workspace {
-    /// Every column and its name: first the one for items without a status, then
-    /// the others in the order projects first name them.
+    /// Every column and its name, in the user's order. Those not in it follow:
+    /// first the one for items without a status, then the others in the order
+    /// projects first name them.
     pub(crate) fn all_columns(&self) -> Vec<(ColumnKey, &str)> {
         let mut columns = vec![(ColumnKey::NoStatus, NO_STATUS)];
         for status in self.projects.iter().flat_map(|project| &project.statuses) {
@@ -126,6 +144,7 @@ impl Workspace {
                 columns.push((key, name));
             }
         }
+        columns.sort_by_key(|(key, _)| self.column_order.position(key).unwrap_or(usize::MAX));
         columns
     }
 
@@ -242,7 +261,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Filter, Item, ItemKind};
+    use crate::{Item, ItemKind};
 
     fn project(id: &str, statuses: &[&str], items: &[(&str, Option<&str>)]) -> Project {
         let status_id = |name: &str| StatusId(format!("{id}:{name}"));
@@ -292,8 +311,7 @@ mod tests {
                     &[("x", Some(" todo")), ("y", Some("Blocked"))],
                 ),
             ],
-            columns: ColumnMap::default(),
-            filter: Filter::default(),
+            ..Workspace::default()
         }
     }
 

@@ -4,12 +4,14 @@
 mod board;
 mod columns;
 mod filter;
+mod order;
 mod project;
 mod timeline;
 
 pub use board::{Column, ColumnKey, Move, Placement, StatusChange};
 pub use columns::{ColumnMap, StatusName};
 pub use filter::{Facet, FacetOption, Filter};
+pub use order::{ColumnOrder, ColumnPlacement};
 pub use project::{
     Card, DateSource, DateSpan, Item, ItemId, ItemKind, Project, ProjectId, Status, StatusId,
 };
@@ -20,6 +22,7 @@ pub use timeline::{Timeline, TimelineGroup};
 pub struct Workspace {
     pub projects: Vec<Project>,
     pub columns: ColumnMap,
+    pub column_order: ColumnOrder,
     /// Which cards the board and timeline show.
     pub filter: Filter,
 }

@@ -12,7 +12,7 @@ use kitban_core::{Filter, Workspace};
 use kitban_github::Access;
 
 use crate::assets::sleeping_cat;
-use crate::board_view::BoardView;
+use crate::board_view::{BoardView, ColumnMoved};
 use crate::controls::{other_button, panel, warning_box};
 use crate::filter_bar::{FilterBar, FilterChanged};
 use crate::icons::IconSet;
@@ -87,7 +87,8 @@ pub enum ShellEvent {
     AllowMoves,
     /// Go on without that permission.
     StayReadOnly,
-    /// The user changed which column a status goes in, or the icons.
+    /// The user changed which column a status goes in, the order of the columns,
+    /// or the icons.
     SettingsChanged(SettingChange),
 }
 
@@ -107,7 +108,22 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(board: Entity<BoardView>, source: Source, today: Date) -> Self {
+    pub fn new(
+        board: Entity<BoardView>,
+        source: Source,
+        today: Date,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.subscribe(&board, |this, board, _: &ColumnMoved, cx| {
+            // The status filter lists the columns in the same order.
+            this.filters_stale = true;
+            let order = board.read(cx).workspace().column_order.clone();
+            cx.emit(ShellEvent::SettingsChanged(SettingChange::ColumnOrder(
+                order,
+            )));
+            cx.notify();
+        })
+        .detach();
         Self {
             board,
             source,
