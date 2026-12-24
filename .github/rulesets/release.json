@@ -5,15 +5,12 @@
   "conditions": {
     "ref_name": {
       "include": [
-        "refs/heads/release/*"
+        "refs/heads/release/[0-9]*"
       ],
       "exclude": []
     }
   },
   "rules": [
-    {
-      "type": "non_fast_forward"
-    },
     {
       "type": "pull_request",
       "parameters": {
