@@ -3,11 +3,14 @@
 #[path = "../../kitban-github/tests/stand_in/mod.rs"]
 mod stand_in;
 
+use std::path::Path;
 use std::time::Duration;
 
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, SharedString, TestAppContext, WindowHandle, point, px, size};
+use gpui_kit::{
+    AppContext as _, Entity, SharedString, TestAppContext, WindowHandle, point, px, size,
+};
 use jiff::civil::date;
 use kitban_app::{Files, OpenProjects, ProjectsFile, Session, SettingsFile};
 use serde_json::{Value, json};
@@ -184,6 +187,22 @@ fn a_project_that_fails_does_not_hold_back_the_others(cx: &mut TestAppContext) {
     assert!(shows(cx, window, "problems"));
 }
 
+/// Picks a column on the settings screen of the sample data.
+fn send_in_review_to_in_progress(cx: &mut TestAppContext, window: WindowHandle<Root>) {
+    click(cx, window, "column-for-In review");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // Todo, In progress, In review, Done.
+        window.within("popup-menu").click(1usize, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
 #[gpui_kit::test]
 fn a_status_sent_to_another_column_stays_there_after_a_restart(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
@@ -194,14 +213,7 @@ fn a_status_sent_to_another_column_stays_there_after_a_restart(cx: &mut TestAppC
     click(cx, window, "sample");
     assert!(shows(cx, window, "column-In review"));
     click(cx, window, "show-settings");
-    click(cx, window, "column-for-In review");
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        // Todo, In progress, In review, Done.
-        window.within("popup-menu").click(1usize, cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
+    send_in_review_to_in_progress(cx, window);
     click(cx, window, "show-board");
     assert!(!shows(cx, window, "column-In review"));
 
@@ -256,6 +268,89 @@ fn picked_icons_show_at_once_and_after_a_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn changing_a_setting_keeps_what_was_saved_since_launch(cx: &mut TestAppContext) {
+    let written = r#"{"columns": {"Backlog": "Todo"}, "icons": "solid"}"#;
+    for at_launch in [None, Some(r#"{"columns": {}}"#)] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        if let Some(text) = at_launch {
+            std::fs::write(&path, text).unwrap();
+        }
+        let files = with_settings(SettingsFile::new(&path));
+        let window = open_with(cx, &stand_in(vec![]), files);
+        click(cx, window, "sample");
+        click(cx, window, "show-settings");
+
+        std::fs::write(&path, written).unwrap();
+        click(cx, window, "Color");
+        let columns = json!({"Backlog": "Todo"});
+        assert_eq!(
+            read_json(&path),
+            json!({"columns": columns, "icons": "color"})
+        );
+
+        // A column leaves the icons and the other columns alone.
+        // Picking the column already on screen counts as a choice too.
+        for _ in 0..2 {
+            std::fs::write(&path, written).unwrap();
+            send_in_review_to_in_progress(cx, window);
+            let columns = json!({"backlog": "Todo", "in review": "In progress"});
+            assert_eq!(
+                read_json(&path),
+                json!({"columns": columns, "icons": "solid"})
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn two_open_copies_keep_each_others_settings(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    let files = with_settings(SettingsFile::new(&path));
+    let server = stand_in(vec![]);
+    let first = open_with(cx, &server, files.clone());
+    let second = open_with(cx, &server, files);
+    for window in [first, second] {
+        click(cx, window, "sample");
+        click(cx, window, "show-settings");
+    }
+    send_in_review_to_in_progress(cx, second);
+    click(cx, first, "Solid");
+    let columns = json!({"in review": "In progress"});
+    assert_eq!(
+        read_json(&path),
+        json!({"columns": columns, "icons": "solid"})
+    );
+}
+
+#[gpui_kit::test]
+fn settings_lost_while_open_are_saved_again(cx: &mut TestAppContext) {
+    // The last is JSON, but not settings.
+    for now in [None, Some("{ oops"), Some("null")] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        std::fs::write(&path, r#"{"columns": {"Backlog": "Todo"}}"#).unwrap();
+        let files = with_settings(SettingsFile::new(&path));
+        let window = open_with(cx, &stand_in(vec![]), files);
+        click(cx, window, "sample");
+        click(cx, window, "show-settings");
+        match now {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        click(cx, window, "Color");
+        let columns = json!({"backlog": "Todo"});
+        assert_eq!(
+            read_json(&path),
+            json!({"columns": columns, "icons": "color"})
+        );
+        let backup = std::fs::read_to_string(folder.path().join("settings.json.bad")).ok();
+        assert_eq!(backup.as_deref(), now);
+    }
+}
+
+#[gpui_kit::test]
 fn unreadable_settings_are_reported_and_left_alone(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("settings.json");
@@ -273,32 +368,26 @@ fn unreadable_settings_are_reported_and_left_alone(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn changing_a_setting_keeps_a_copy_of_unreadable_settings(cx: &mut TestAppContext) {
     let broken = r#"{"columns": {"Backlog": "Todo"}"#;
-    let mended = r#"{"columns": {"Backlog": "Todo"}}"#;
-    // The file may become readable while Kitban runs on the defaults.
-    for at_change in [broken, mended] {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("settings.json");
-        std::fs::write(&path, broken).unwrap();
-        let files = with_settings(SettingsFile::new(&path));
-        let window = open_with(cx, &stand_in(vec![]), files);
-        click(cx, window, "sample");
-        std::fs::write(&path, at_change).unwrap();
-        click(cx, window, "show-settings");
-        click(cx, window, "Color");
-        click(cx, window, "Solid");
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    std::fs::write(&path, broken).unwrap();
+    let files = with_settings(SettingsFile::new(&path));
+    let window = open_with(cx, &stand_in(vec![]), files);
+    click(cx, window, "sample");
+    click(cx, window, "show-settings");
+    click(cx, window, "Color");
+    click(cx, window, "Solid");
 
-        let backup = folder.path().join("settings.json.bad");
-        assert_eq!(std::fs::read_to_string(backup).unwrap(), at_change);
-        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["icons"], "solid");
-        assert!(!shows(cx, window, "problems"));
-        // Only the first change makes a copy.
-        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
-    }
+    let backup = folder.path().join("settings.json.bad");
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), broken);
+    assert_eq!(read_json(&path)["icons"], "solid");
+    assert!(!shows(cx, window, "problems"));
+    // Only the first change makes a copy.
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
 }
 
 #[gpui_kit::test]
-fn settings_mended_after_a_failed_save_are_copied_too(cx: &mut TestAppContext) {
+fn settings_mended_after_a_failed_save_are_kept(cx: &mut TestAppContext) {
     let broken = r#"{"columns": {"Backlog": "Todo"}"#;
     let mended = r#"{"columns": {"Backlog": "Todo"}}"#;
     let folder = tempfile::tempdir().unwrap();
@@ -315,18 +404,19 @@ fn settings_mended_after_a_failed_save_are_copied_too(cx: &mut TestAppContext) {
     click(cx, window, "Color");
     assert!(shows(cx, window, "problems"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    let backup = folder.path().join("settings.json.bad");
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), broken);
 
     std::fs::remove_dir(&draft).unwrap();
     std::fs::write(&path, mended).unwrap();
-    click(cx, window, "Solid");
+    send_in_review_to_in_progress(cx, window);
     assert!(!shows(cx, window, "problems"));
-    for (name, content) in [
-        ("settings.json.bad", broken),
-        ("settings.json.bad2", mended),
-    ] {
-        let copy = std::fs::read_to_string(folder.path().join(name)).unwrap();
-        assert_eq!(copy, content);
-    }
+    // With the icons that could not be saved before.
+    let columns = json!({"backlog": "Todo", "in review": "In progress"});
+    assert_eq!(
+        read_json(&path),
+        json!({"columns": columns, "icons": "color"})
+    );
 }
 
 #[gpui_kit::test]
@@ -543,10 +633,15 @@ fn board(cx: &mut TestAppContext, window: WindowHandle<Root>) -> Vec<String> {
 }
 
 fn problems(cx: &mut TestAppContext, window: WindowHandle<Root>) -> String {
+    label(cx, window, "problems")
+}
+
+/// What an alert says, or nothing if it is not on screen.
+fn label(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) -> String {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        let problems = window.try_find("problems");
-        problems.map_or(String::new(), |found| found.label().unwrap().to_owned())
+        let alert = window.try_find(id);
+        alert.map_or(String::new(), |found| found.label().unwrap().to_owned())
     })
     .unwrap()
 }
@@ -711,8 +806,12 @@ fn a_move_during_a_refresh_makes_it_load_again(cx: &mut TestAppContext) {
     assert_eq!(server.count(), 7);
 }
 
-#[gpui_kit::test(iterations = 10)]
-fn a_move_and_a_load_share_one_refreshed_sign_in(cx: &mut TestAppContext) {
+/// Starts Kitban with a kept project, `a` in Todo, and a sign-in that has to be
+/// refreshed first. Returns before anything has run.
+fn resume_expired(
+    cx: &mut TestAppContext,
+    server: &StandIn,
+) -> (WindowHandle<Root>, Entity<Session>, tempfile::TempDir) {
     let folder = tempfile::tempdir().unwrap();
     let files = Files {
         projects: Some(ProjectsFile::new(folder.path().join("projects.json"))),
@@ -741,22 +840,30 @@ fn a_move_and_a_load_share_one_refreshed_sign_in(cx: &mut TestAppContext) {
         "move_items": true,
     }))
     .unwrap();
-    // A refresh token works once, so a second refresh would end the sign-in.
-    let server = stand_in(vec![
-        (200, "", json!({"access_token": "fresh"})),
-        moved(),
-        (200, "", plan(&[("a", "done")])),
-    ]);
     cx.update(gpui_kit::init);
     let github = server.github.clone();
+    let mut opened = None;
     let window = cx.open_window(size(px(1280.), px(720.)), |window, cx| {
         let session = cx.new(|cx| {
             let mut session = Session::new(github, files, date(2027, 3, 10), cx);
             session.resume(token, cx);
             session
         });
+        opened = Some(session.clone());
         Root::new(session, window, cx)
     });
+    (window, opened.unwrap(), folder)
+}
+
+#[gpui_kit::test(iterations = 10)]
+fn a_move_and_a_load_share_one_refreshed_sign_in(cx: &mut TestAppContext) {
+    // A refresh token works once, so a second refresh would end the sign-in.
+    let server = stand_in(vec![
+        (200, "", json!({"access_token": "fresh"})),
+        moved(),
+        (200, "", plan(&[("a", "done")])),
+    ]);
+    let (window, _, _folder) = resume_expired(cx, &server);
     drag(cx, window, "card-a", "column-Done", 0.5);
     cx.run_until_parked();
     assert_eq!(board(cx, window), ["Todo: ", "Done: a"]);
@@ -764,4 +871,35 @@ fn a_move_and_a_load_share_one_refreshed_sign_in(cx: &mut TestAppContext) {
     assert!(server.request(0).contains("refresh_token=once"));
     assert!(server.request(1).contains("Bearer fresh"));
     assert_eq!(server.count(), 3);
+}
+
+#[gpui_kit::test(iterations = 10)]
+fn a_refreshed_sign_in_is_kept_when_its_call_is_cancelled(cx: &mut TestAppContext) {
+    let server = stand_in(vec![
+        (200, "", json!({"access_token": "fresh"})),
+        (200, "", projects()),
+    ]);
+    let (window, session, _folder) = resume_expired(cx, &server);
+    let old = session.read_with(cx, |session, _| session.token().cloned());
+    // Until GitHub has refreshed it but nothing has been told.
+    while server.count() < 1 {
+        assert!(cx.executor().tick());
+    }
+    click(cx, window, "choose");
+    let new = session.read_with(cx, |session, _| session.token().cloned());
+    assert!(new.is_some() && new != old);
+    assert!(server.request(1).contains("Bearer fresh"));
+}
+
+#[gpui_kit::test]
+fn a_sign_in_that_ends_during_moves_names_them(cx: &mut TestAppContext) {
+    let (server, window) = open_plan(cx, MAY_MOVE, vec![(401, "", json!({}))]);
+    drag(cx, window, "card-a", "card-c", 0.8);
+    drag(cx, window, "card-b", "card-c", 0.8);
+    cx.run_until_parked();
+    assert!(shows(cx, window, "sign-in"));
+    let problem = label(cx, window, "sign-in-problem");
+    let moves = "may not have reached GitHub: \u{201c}a\u{201d}, \u{201c}b\u{201d}";
+    assert!(problem.contains(moves), "{problem}");
+    assert_eq!(server.count(), 5);
 }

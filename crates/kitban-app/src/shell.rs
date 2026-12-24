@@ -16,6 +16,7 @@ use crate::board_view::BoardView;
 use crate::controls::{other_button, panel, warning_box};
 use crate::filter_bar::{FilterBar, FilterChanged};
 use crate::icons::IconSet;
+use crate::settings::SettingChange;
 use crate::timeline_view::TimelineView;
 use crate::title_bar::{lockup, title_bar};
 use crate::{settings_view, theme};
@@ -77,7 +78,7 @@ impl Progress {
 }
 
 /// What the user asks the session to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellEvent {
     ChooseProjects,
     Refresh,
@@ -87,7 +88,7 @@ pub enum ShellEvent {
     /// Go on without that permission.
     StayReadOnly,
     /// The user changed which column a status goes in, or the icons.
-    SettingsChanged,
+    SettingsChanged(SettingChange),
 }
 
 /// The open projects: the title bar, the sidebar and whichever screen is open.
@@ -143,13 +144,16 @@ impl Shell {
         self.board
             .update(cx, |board, cx| board.set_column(status, column, cx));
         self.filters_stale = true;
-        cx.emit(ShellEvent::SettingsChanged);
+        cx.emit(ShellEvent::SettingsChanged(SettingChange::Column {
+            status: status.into(),
+            column: column.into(),
+        }));
         cx.notify();
     }
 
     pub(crate) fn set_icons(&mut self, icons: IconSet, cx: &mut Context<Self>) {
         icons.apply(cx);
-        cx.emit(ShellEvent::SettingsChanged);
+        cx.emit(ShellEvent::SettingsChanged(SettingChange::Icons(icons)));
     }
 
     fn filter_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<FilterBar> {
@@ -313,7 +317,7 @@ impl Shell {
                 .ghost()
                 .small()
                 .label(label)
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event)))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
         };
         progress.needs_permission.then(|| {
             panel()

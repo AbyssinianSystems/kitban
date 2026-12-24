@@ -1,0 +1,2 @@
+// GPUI loads the window and taskbar icon from resource 1, and Explorer shows it too.
+1 ICON "../../../assets/icon/kitban.ico"

@@ -1,6 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -8,9 +7,10 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AsyncApp, ClipboardItem, Context, Div, Entity, SharedString, Task, WeakEntity, Window, div, px,
+    AsyncApp, ClipboardItem, Context, Div, Entity, Role, SharedString, Task, TestSupportExt as _,
+    WeakEntity, Window, div, px,
 };
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jiff::{civil::Date, tz::TimeZone};
 use kitban_core::{ColumnMap, Move, ProjectId, Workspace};
 use kitban_github::{
     Access, DeviceCode, Error, GitHub, LoadedProject, Poll, ProjectList, ProjectSummary, Token,
@@ -22,7 +22,8 @@ use crate::controls::{main_button, other_button, warning_box};
 use crate::icons::IconSet;
 use crate::projects_file::{OpenProjects, ProjectsFile};
 use crate::sample::sample_workspace;
-use crate::settings::{Settings, SettingsFile};
+use crate::settings::{SettingChange, Settings, SettingsFile};
+use crate::shared_token::SharedToken;
 use crate::shell::{Progress, Shell, ShellEvent, Source};
 use crate::theme;
 use crate::title_bar::{lockup, title_bar};
@@ -73,14 +74,15 @@ pub struct Session {
     columns: ColumnMap,
     /// Why the settings could not be read or kept.
     settings_error: Option<SharedString>,
-    /// The settings could not be read, so the file may hold what the user set
-    /// before. It needs a backup before each save until one works.
-    back_up_settings: bool,
+    /// What the user set since the last save that worked.
+    unsaved_settings: Vec<SettingChange>,
     today: Date,
     token: Option<Token>,
-    /// The same token for calls in the background. They refresh it under the
-    /// lock, because a second refresh of the same token would end the sign-in.
-    shared_token: Option<Arc<Mutex<Token>>>,
+    /// The same token for calls in the background, which may refresh it.
+    shared_token: Option<Arc<SharedToken>>,
+    /// Takes over and stores each refreshed token, whatever becomes of the call
+    /// that refreshed it.
+    saver: Task<()>,
     stage: Stage,
     chosen: Vec<ProjectSummary>,
     /// The chosen projects as GitHub last had them, kept on screen while they
@@ -131,7 +133,6 @@ impl Session {
                 (Settings::default(), Some(problem.into()))
             }
         };
-        let back_up_settings = settings_error.is_some();
         settings.icons.apply(cx);
         let chosen = files
             .projects
@@ -142,10 +143,11 @@ impl Session {
             files,
             columns: settings.columns(),
             settings_error,
-            back_up_settings,
+            unsaved_settings: vec![],
             today,
             token: None,
             shared_token: None,
+            saver: Task::ready(()),
             stage: Stage::Working("Checking your sign-in"),
             chosen,
             loaded: vec![],
@@ -186,7 +188,7 @@ impl Session {
     /// Continues with the sign-in from an earlier run, starting from the
     /// projects as they were then.
     pub fn resume(&mut self, token: Token, cx: &mut Context<Self>) {
-        self.set_token(token);
+        self.set_token(token, cx);
         if let Some(file) = &self.files.projects {
             self.loaded = file.load().loaded;
         }
@@ -206,9 +208,24 @@ impl Session {
         cx.notify();
     }
 
-    fn set_token(&mut self, token: Token) {
-        self.shared_token = Some(Arc::new(Mutex::new(token.clone())));
+    fn set_token(&mut self, token: Token, cx: &mut Context<Self>) {
+        let (shared, refreshed) = SharedToken::new(token.clone());
+        self.shared_token = Some(Arc::new(shared));
         self.token = Some(token);
+        self.saver = cx.spawn(async move |this, cx| {
+            while let Ok(token) = refreshed.recv().await {
+                this.update(cx, |this, cx| {
+                    this.store(&token, cx);
+                    this.token = Some(token);
+                })
+                .ok();
+            }
+        });
+    }
+
+    /// The current sign-in, as stored for the next run.
+    pub fn token(&self) -> Option<&Token> {
+        self.token.as_ref()
     }
 
     fn access(&self) -> Access {
@@ -225,7 +242,7 @@ impl Session {
             this.update(cx, |this, cx| match result {
                 Ok(token) => {
                     this.store(&token, cx);
-                    this.set_token(token);
+                    this.set_token(token, cx);
                     this.open_or_choose(cx);
                 }
                 // Asking for more access keeps the earlier sign-in.
@@ -262,11 +279,28 @@ impl Session {
     /// Goes back to the sign-in screen. The chosen projects stay chosen.
     fn end_sign_in(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
         cx.delete_credentials(CREDENTIAL).detach_and_log_err(cx);
+        let lost: Vec<_> = self
+            .moves
+            .drain(..)
+            .map(|pending| format!("\u{201c}{}\u{201d}", pending.title))
+            .collect();
+        let reason = if lost.is_empty() {
+            reason
+        } else {
+            let lost = format!(
+                "These moves may not have reached GitHub: {}.",
+                lost.join(", ")
+            );
+            Some(match reason {
+                Some(reason) => format!("{reason} {lost}").into(),
+                None => lost.into(),
+            })
+        };
         self.token = None;
         self.shared_token = None;
+        self.saver = Task::ready(());
         self.loaded.clear();
         self.stop_loading();
-        self.moves.clear();
         self.mover = Task::ready(());
         self.unmoved.clear();
         self.needs_permission = false;
@@ -481,6 +515,9 @@ impl Session {
     }
 
     fn finish_move(&mut self, result: Result<(), Error>, cx: &mut Context<Self>) {
+        if let Err(error @ Error::Unauthorized) = &result {
+            return self.end_sign_in(Some(sign_in_again(error)), cx);
+        }
         let Some(PendingMove { change, title, .. }) = self.moves.pop_front() else {
             return;
         };
@@ -495,9 +532,6 @@ impl Session {
                     self.keep_projects();
                 }
             }
-            Err(error @ Error::Unauthorized) => {
-                return self.end_sign_in(Some(sign_in_again(&error)), cx);
-            }
             Err(error) => {
                 // Later moves of the card started from where it no longer is.
                 self.moves
@@ -508,8 +542,9 @@ impl Session {
             }
         }
         self.send_move(cx);
-        if !self.queue.is_empty() {
-            // The project may have waited for this move.
+        // The project may have waited for this move, with no loader left.
+        self.loaders.retain(|loader| !loader.is_ready());
+        if !self.queue.is_empty() && self.loaders.len() < LOADERS {
             self.loaders.push(Self::start_loader(cx));
         }
         self.show_loaded(cx);
@@ -553,6 +588,10 @@ impl Session {
 
     /// Keeps the open projects for the next launch.
     fn keep_projects(&mut self) {
+        // What is ticked there counts once the user opens it.
+        if matches!(self.stage, Stage::Choosing(_)) {
+            return;
+        }
         let Some(file) = &self.files.projects else {
             return;
         };
@@ -651,18 +690,32 @@ impl Session {
                 this.needs_permission = false;
                 this.show_loaded(cx);
             }
-            ShellEvent::SettingsChanged => this.keep_settings(&shell, cx),
+            ShellEvent::SettingsChanged(change) => {
+                this.keep_settings(change.clone(), &shell, cx);
+            }
         })
         .detach();
         shell
     }
 
     /// Takes over what the user changed in `shell` and saves it.
-    fn keep_settings(&mut self, shell: &Entity<Shell>, cx: &mut Context<Self>) {
+    fn keep_settings(
+        &mut self,
+        change: SettingChange,
+        shell: &Entity<Shell>,
+        cx: &mut Context<Self>,
+    ) {
         self.columns = shell.read(cx).workspace(cx).columns.clone();
-        let settings = Settings::new(&self.columns, IconSet::current(cx));
-        self.settings_error = self
-            .save_settings(&settings)
+        let Some(file) = &self.files.settings else {
+            return;
+        };
+        self.unsaved_settings.push(change);
+        let held = Settings::new(&self.columns, IconSet::current(cx));
+        let saved = file.change(&self.unsaved_settings, held);
+        if saved.is_ok() {
+            self.unsaved_settings.clear();
+        }
+        self.settings_error = saved
             .err()
             .map(|error| format!("Your settings were not saved: {error}").into());
         shell.update(cx, |shell, cx| {
@@ -670,26 +723,11 @@ impl Session {
         });
     }
 
-    fn save_settings(&mut self, settings: &Settings) -> io::Result<()> {
-        let Some(file) = &self.files.settings else {
-            return Ok(());
-        };
-        if self.back_up_settings {
-            file.back_up().map_err(|error| {
-                let problem = format!("the unreadable file could not be backed up: {error}");
-                io::Error::new(error.kind(), problem)
-            })?;
-        }
-        file.save(settings)?;
-        self.back_up_settings = false;
-        Ok(())
-    }
-
     /// Makes a GitHub call the work in progress, see [`Self::call`]. `done` gets
     /// every result except a rejected sign-in, which ends the sign-in.
     fn request<T: Send + 'static>(
         &mut self,
-        call: impl FnOnce(&GitHub, &Token) -> Result<T, Error> + Send + 'static,
+        call: impl Fn(&GitHub, &Token) -> Result<T, Error> + Send + 'static,
         done: impl FnOnce(&mut Self, Result<T, Error>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -712,48 +750,12 @@ impl Session {
     /// Returns `None` when nobody is signed in.
     fn call<T: Send + 'static>(
         &self,
-        call: impl FnOnce(&GitHub, &Token) -> Result<T, Error> + Send + 'static,
-        cx: &mut Context<Self>,
+        call: impl Fn(&GitHub, &Token) -> Result<T, Error> + Send + 'static,
+        cx: &Context<Self>,
     ) -> Option<Task<Result<T, Error>>> {
         let shared = self.shared_token.clone()?;
         let github = self.github.clone();
-        let work = cx.background_spawn({
-            let shared = shared.clone();
-            async move {
-                let mut current = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                let mut refreshed = None;
-                if current.needs_refresh(Timestamp::now()) {
-                    match github.refresh(&current) {
-                        Ok(fresh) => {
-                            refreshed = Some(fresh.clone());
-                            *current = fresh;
-                        }
-                        Err(error) => return (None, Err(error)),
-                    }
-                }
-                let token = current.clone();
-                // Lets other calls run alongside this one.
-                drop(current);
-                let result = call(&github, &token);
-                (refreshed, result)
-            }
-        });
-        Some(cx.spawn(async move |this, cx| {
-            let (refreshed, result) = work.await;
-            this.update(cx, |this, cx| {
-                // Keep it even if the call failed: the old one no longer works.
-                // After a new sign-in it is of no use.
-                let current = this.shared_token.as_ref();
-                if let Some(token) = refreshed
-                    && current.is_some_and(|current| Arc::ptr_eq(current, &shared))
-                {
-                    this.store(&token, cx);
-                    this.token = Some(token);
-                }
-            })
-            .ok();
-            result
-        }))
+        Some(cx.background_spawn(async move { shared.call(&github, call) }))
     }
 
     fn toggle(&mut self, project: &ProjectSummary, cx: &mut Context<Self>) {
@@ -778,7 +780,14 @@ impl Session {
                     .text_color(theme::TEXT_SOFT)
                     .child("One board and one timeline across all the projects you pick."),
             )
-            .children(error.map(|error| warning_box().child(text(error.clone()))))
+            .children(error.map(|error| {
+                warning_box()
+                    .id("sign-in-problem")
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .test_support()
+                    .child(text(error.clone()))
+            }))
             .child(
                 h_flex()
                     .flex_wrap()
