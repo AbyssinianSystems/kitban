@@ -72,3 +72,24 @@ fn a_type_chosen_from_its_list_hides_the_others(cx: &mut TestAppContext) {
         "one is a draft and the other an issue"
     );
 }
+
+#[gpui_kit::test]
+fn projects_turned_off_leave_until_all_are_shown_again(cx: &mut TestAppContext) {
+    let window = open(cx);
+    click(cx, window, "toggle-Website");
+    assert!(shows(cx, window, "card-drag"));
+    assert!(!shows(cx, window, "card-photos"));
+
+    click(cx, window, "toggle-Desktop app");
+    assert!(shows(cx, window, "no-cards"));
+    click(cx, window, "show-timeline");
+    assert!(shows(cx, window, "no-cards"));
+
+    click(cx, window, "show-all-projects");
+    assert!(shows(cx, window, "bar-photos"));
+    click(cx, window, "toggle-Website");
+    click(cx, window, "toggle-Desktop app");
+    click(cx, window, "show-every-card");
+    assert!(shows(cx, window, "bar-drag"));
+    assert!(!shows(cx, window, "clear-filters"));
+}
