@@ -12,7 +12,7 @@ Start each piece of work on a new branch from the open `release/X.Y` branch, and
 
 A pull request merges when every check on it has passed, required or not. It does not have to be up to date with the release branch. If the release branch turns red after a merge, the person who merged fixes or reverts that change before anything else merges.
 
-A few files only take effect from `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. A new or fixed one goes to `main` in its own pull request from a `hotfix/` branch. The release app then merges `main` into the open release branch. That app is not set up yet. Until it is, nobody opens such a pull request unless the maintainer also allows a one-time merge of `main` into the release branch.
+A few files only take effect from `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. A new or fixed one goes to `main` in its own pull request from a `hotfix/` branch. The release app then merges `main` into the open release branch, when the maintainer runs the release workflow in `merge-main` mode. See [Merging main into the release branch](#merging-main-into-the-release-branch).
 
 macOS runs only on pull requests into `main`, where it is required.
 
@@ -83,6 +83,16 @@ The second run refuses to go on until the GitHub environment `release` has a req
 It stops this workflow only. Someone who can change the workflow on `main`, or who is signed in to GitHub as the reviewer, can get past it.
 
 ## Repository settings
+
+### Release app
+
+[Kitban Release](https://github.com/organizations/AbyssinianSystems/settings/apps/kitban-release) is a private GitHub App owned by AbyssinianSystems and installed on this repository only. It is the only bypass on the `release/X.Y` branches, so that it can merge `main` into them. `main` has no bypass.
+
+- Repository permissions: Contents, Pull requests and Workflows, read and write. Webhook off.
+- It has no private key. A workload federation policy trusts one workflow: `.github/workflows/release.yml` on `main`, started by `workflow_dispatch`. Don't generate a key.
+- Its Client ID is in the Actions variable `RELEASE_APP_CLIENT_ID`. Its app ID, 6372144, is the bypass in `.github/rulesets/release.json`.
+
+### Rulesets
 
 The rulesets are saved in `.github/rulesets`. An administrator applies them:
 

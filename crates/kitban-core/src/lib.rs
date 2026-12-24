@@ -13,7 +13,7 @@ pub use filter::{Facet, FacetOption, Filter};
 pub use project::{
     Card, DateSource, DateSpan, Item, ItemId, ItemKind, Project, ProjectId, Status, StatusId,
 };
-pub use timeline::Timeline;
+pub use timeline::{Timeline, TimelineGroup};
 
 /// Every project the user is looking at, shown together.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

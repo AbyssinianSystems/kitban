@@ -1,25 +1,33 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, StyledExt as _, h_flex, v_flex,
+    Disableable as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, SharedString, TestSupportExt as _, Window, div,
+    App, Context, Entity, EventEmitter, Pixels, Role, SharedString, TestSupportExt as _, Window,
+    div, px,
 };
-use jiff::civil::Date;
-use kitban_core::Workspace;
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use kitban_core::{Filter, Workspace};
 
+use crate::assets::sleeping_cat;
 use crate::board_view::BoardView;
-use crate::columns_view;
+use crate::controls::{other_button, warning_box};
 use crate::filter_bar::{FilterBar, FilterChanged};
+use crate::icons::IconSet;
 use crate::timeline_view::TimelineView;
+use crate::title_bar::{lockup, title_bar};
+use crate::{settings_view, theme};
+
+/// Windows below this width show the sidebar as icons only and leave out
+/// how recent the projects are.
+const NARROW: Pixels = px(860.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Board,
     Timeline,
-    /// The setting for which column each status goes in.
-    Columns,
+    Settings,
 }
 
 /// Where the open projects came from.
@@ -40,19 +48,40 @@ pub struct Progress {
     pub hidden_items: usize,
     /// Whether it may already see private items, so asking again is no use.
     pub sees_private_items: bool,
+    /// When the oldest of the projects shown was loaded.
+    pub loaded_at: Option<Timestamp>,
 }
 
-/// What the header asks the session to do.
+impl Progress {
+    /// How recent the projects are, in a few words.
+    fn status(&self) -> SharedString {
+        if self.loading > 0 {
+            return format!("Loading {} more", self.loading).into();
+        }
+        let Some(loaded_at) = self.loaded_at else {
+            return "".into();
+        };
+        let loaded_at = loaded_at.to_zoned(TimeZone::system());
+        let format = if loaded_at.date() == Timestamp::now().to_zoned(TimeZone::system()).date() {
+            "%-I:%M %p"
+        } else {
+            "%b %-d, %-I:%M %p"
+        };
+        format!("Synced {}", loaded_at.strftime(format)).into()
+    }
+}
+
+/// What the user asks the session to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellEvent {
     ChooseProjects,
     Refresh,
     ShowPrivateItems,
-    /// The user changed which column a status goes in.
-    ColumnsChanged,
+    /// The user changed which column a status goes in, or the icons.
+    SettingsChanged,
 }
 
-/// The open projects: the header and whichever screen is open.
+/// The open projects: the title bar, the sidebar and whichever screen is open.
 pub struct Shell {
     board: Entity<BoardView>,
     source: Source,
@@ -83,9 +112,11 @@ impl Shell {
 
     /// Shows what has loaded so far, keeping the open screen.
     pub fn update(&mut self, workspace: Workspace, progress: Progress, cx: &mut Context<Self>) {
+        let loading = progress.loading > 0;
         self.source = Source::GitHub(progress);
-        self.board
-            .update(cx, |board, cx| board.set_workspace(workspace, cx));
+        self.board.update(cx, |board, cx| {
+            board.set_workspace(workspace, loading, cx);
+        });
         self.filters_stale = true;
         cx.notify();
     }
@@ -103,8 +134,13 @@ impl Shell {
         self.board
             .update(cx, |board, cx| board.set_column(status, column, cx));
         self.filters_stale = true;
-        cx.emit(ShellEvent::ColumnsChanged);
+        cx.emit(ShellEvent::SettingsChanged);
         cx.notify();
+    }
+
+    pub(crate) fn set_icons(&mut self, icons: IconSet, cx: &mut Context<Self>) {
+        icons.apply(cx);
+        cx.emit(ShellEvent::SettingsChanged);
     }
 
     fn filter_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<FilterBar> {
@@ -113,10 +149,7 @@ impl Shell {
             None => {
                 let bar = cx.new(|cx| FilterBar::new(window, cx));
                 cx.subscribe(&bar, |this, _, FilterChanged(filter), cx| {
-                    this.board
-                        .update(cx, |board, cx| board.set_filter(filter.clone(), cx));
-                    this.filters_stale = true;
-                    cx.notify();
+                    this.set_filter(filter.clone(), cx);
                 })
                 .detach();
                 self.filters.insert(bar).clone()
@@ -137,129 +170,215 @@ impl Shell {
         self.screen
     }
 
-    fn tab(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        screen: Screen,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        Button::new(id)
-            .ghost()
-            .label(label)
-            .selected(self.screen == screen)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.screen = screen;
-                cx.notify();
-            }))
+    pub(crate) fn source(&self) -> &Source {
+        &self.source
+    }
+
+    pub(crate) fn open_screen(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        self.screen = screen;
+        cx.notify();
+    }
+
+    pub(crate) fn change_filter(
+        &mut self,
+        change: impl FnOnce(&mut Filter),
+        cx: &mut Context<Self>,
+    ) {
+        let mut filter = self.workspace(cx).filter.clone();
+        change(&mut filter);
+        self.set_filter(filter, cx);
+    }
+
+    fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.board
+            .update(cx, |board, cx| board.set_filter(filter, cx));
+        self.filters_stale = true;
+        cx.notify();
     }
 }
 
 impl EventEmitter<ShellEvent> for Shell {}
 
 impl Shell {
-    fn action(
+    fn render_title_bar(
         &self,
-        id: &'static str,
-        label: impl Into<SharedString>,
-        event: ShellEvent,
+        filters: &Entity<FilterBar>,
+        width: Pixels,
         cx: &Context<Self>,
-    ) -> Button {
-        Button::new(id)
-            .ghost()
-            .label(label)
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(event)))
+    ) -> impl IntoElement + use<> {
+        let (status, refresh) = match &self.source {
+            Source::Sample => ("Sample data".into(), None),
+            Source::GitHub(progress) => (
+                progress.status(),
+                Some(
+                    Button::new("refresh")
+                        .ghost()
+                        .icon(IconName::RefreshCw)
+                        .tooltip("Refresh")
+                        .disabled(progress.loading > 0)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ShellEvent::Refresh))),
+                ),
+            ),
+        };
+        // What can be clicked must cover the bar, or Windows would drag the
+        // window by it.
+        title_bar()
+            .child(h_flex().flex_1().child(lockup()))
+            .child(
+                div()
+                    .id("search")
+                    .occlude()
+                    .flex_none()
+                    .w((width * 0.4).min(px(400.)))
+                    .mx_4()
+                    .when(self.screen != Screen::Settings, |this| {
+                        this.child(filters.read(cx).search())
+                    }),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_end()
+                    .gap_1()
+                    .pr_2()
+                    .when(width >= NARROW, |this| {
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .text_color(theme::TEXT_MUTED)
+                                .child(status),
+                        )
+                    })
+                    .children(
+                        refresh.map(|button| div().id("refresh-area").occlude().child(button)),
+                    ),
+            )
     }
 
-    fn actions(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let bar = h_flex().gap_1();
-        let bar = match &self.source {
-            Source::Sample => bar,
-            Source::GitHub(progress) => {
-                let note = |text: String| {
-                    div()
-                        .px_2()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text)
-                };
-                let hidden = progress.hidden_items;
-                bar.when(progress.loading > 0, |bar| {
-                    bar.child(note(format!("Loading {} more", progress.loading)))
-                })
-                .when(hidden > 0, |bar| {
-                    bar.child(note(format!("{hidden} hidden by GitHub")))
-                })
-                .when(hidden > 0 && !progress.sees_private_items, |bar| {
-                    bar.child(self.action(
-                        "show-private",
-                        "Show private items",
-                        ShellEvent::ShowPrivateItems,
-                        cx,
-                    ))
-                })
-                .child(
-                    self.action("refresh", "Refresh", ShellEvent::Refresh, cx)
-                        .disabled(progress.loading > 0),
-                )
-            }
+    /// What did not load or could not be kept, if anything.
+    fn render_problems(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (mut problems, can_retry) = match &self.source {
+            Source::Sample => (vec![], false),
+            Source::GitHub(progress) => (
+                progress.failed.clone(),
+                !progress.failed.is_empty() && progress.loading == 0,
+            ),
         };
-        bar.child(self.tab("show-columns", "Columns", Screen::Columns, cx))
-            .child(self.action("choose", "Choose projects", ShellEvent::ChooseProjects, cx))
+        problems.extend(self.settings_error.clone());
+        (!problems.is_empty()).then(|| {
+            warning_box()
+                .id("problems")
+                .role(Role::Alert)
+                .aria_label(problems.join("\n"))
+                .test_support()
+                .flex_none()
+                .mx_5()
+                .mt_3()
+                .child(v_flex().flex_1().min_w_0().gap_1().children(problems))
+                .when(can_retry, |this| {
+                    this.child(
+                        Button::new("try-again")
+                            .ghost()
+                            .small()
+                            .text_color(theme::TEXT)
+                            .label("Try again")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ShellEvent::Refresh))),
+                    )
+                })
+        })
+    }
+
+    fn render_no_cards(&self, filters: &Entity<FilterBar>) -> impl IntoElement + use<> {
+        let filters = filters.clone();
+        v_flex()
+            .id("no-cards")
+            .test_support()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .pb_10()
+            .text_sm()
+            .child(sleeping_cat().mb_2())
+            .child(div().text_base().font_semibold().child("No cards match"))
+            .child(
+                div()
+                    .text_color(theme::TEXT_MUTED)
+                    .child("Every card is filtered out."),
+            )
+            .child(
+                other_button("show-every-card")
+                    .h(px(36.))
+                    .mt_2()
+                    .label("Clear filters")
+                    .on_click(move |_, window, cx| {
+                        filters.update(cx, |filters, cx| filters.clear(window, cx));
+                    }),
+            )
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut failed = match &self.source {
-            Source::Sample => vec![],
-            Source::GitHub(progress) => progress.failed.clone(),
+        let filters = self.filter_bar(window, cx);
+        let title = match self.screen {
+            Screen::Board => Some("Board"),
+            Screen::Timeline => Some("Timeline"),
+            Screen::Settings => None,
         };
-        failed.extend(self.settings_error.clone());
-        let filters = (self.screen != Screen::Columns).then(|| self.filter_bar(window, cx));
+        let (shown, all) = self.workspace(cx).count();
         let content = match self.screen {
+            Screen::Settings => settings_view::render(self.workspace(cx), cx).into_any_element(),
+            _ if shown == 0 && all > 0 => self.render_no_cards(&filters).into_any_element(),
             Screen::Board => self.board.clone().into_any_element(),
             Screen::Timeline => {
-                let timeline = self.board.read(cx).workspace().timeline();
+                let workspace = self.board.read(cx).workspace();
                 self.timeline
-                    .render(&timeline, self.today, window, cx)
+                    .render(workspace, self.today, window)
                     .into_any_element()
             }
-            Screen::Columns => columns_view::render(self.workspace(cx), cx).into_any_element(),
         };
+        let header = title.map(|title| {
+            h_flex()
+                .flex_none()
+                .items_start()
+                .gap_4()
+                .px_5()
+                .py_3()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(18.))
+                        .line_height(px(32.))
+                        .font_semibold()
+                        .child(title),
+                )
+                .child(filters.clone())
+        });
+        let width = window.viewport_size().width;
         v_flex()
             .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
+            .bg(theme::BACKGROUND)
+            .text_color(theme::TEXT)
+            .child(self.render_title_bar(&filters, width, cx))
             .child(
                 h_flex()
-                    .px_4()
-                    .py_2()
-                    .gap_4()
-                    .child(div().font_semibold().child("All projects"))
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(self.render_sidebar(width < NARROW, cx))
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .child(self.tab("show-board", "Board", Screen::Board, cx))
-                            .child(self.tab("show-timeline", "Timeline", Screen::Timeline, cx)),
-                    )
-                    .child(div().flex_1())
-                    .child(self.actions(cx)),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .children(self.render_problems(cx))
+                            .children(header)
+                            .child(div().flex_1().min_h_0().w_full().child(content)),
+                    ),
             )
-            .when(!failed.is_empty(), |this| {
-                this.child(
-                    v_flex()
-                        .id("problems")
-                        .test_support()
-                        .flex_none()
-                        .px_4()
-                        .pb_2()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .children(failed),
-                )
-            })
-            .children(filters)
-            .child(div().flex_1().min_h_0().w_full().child(content))
     }
 }

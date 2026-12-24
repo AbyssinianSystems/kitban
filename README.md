@@ -8,9 +8,11 @@ A desktop app for GitHub Projects, written in Rust with [GPUI Kit](https://githu
 
 Early prototype: sign in with GitHub, choose projects, and see their items on one board and one timeline. It is read-only for now. Without signing in you can look around with sample data.
 
-Narrow down the board and timeline by text, project, status, assignee, label or type. Filters last until you clear them or close Kitban.
+Narrow down the board and timeline by text, status, assignee, label or type, and turn projects on and off in the sidebar. Filters last until you clear them or close Kitban.
 
-Projects often name the same step differently. Under **Columns**, send each status to the board column it belongs in, such as "Backlog" and "Ready" to "Todo". This changes only how Kitban shows them, not your projects on GitHub.
+Projects often name the same step differently. Under **Settings**, send each status to the board column it belongs in, such as "Backlog" and "Ready" to "Todo". This changes only how Kitban shows them, not your projects on GitHub.
+
+The icons come in three sets, also under **Settings**: Cat, Solid and Color.
 
 Kitban first asks GitHub to read your projects and organizations. Items from private repositories stay hidden until you choose "Show private items", because GitHub has no read-only permission for those: granting it gives full access to your private repositories. The sign-in is kept in your system's credential store.
 
@@ -35,6 +37,9 @@ sudo apt install gcc g++ clang libfontconfig-dev libwayland-dev \
 - `crates/kitban-github`: signs in to GitHub and loads projects; `graphql/schema.graphql` is GitHub's published schema
 - `crates/kitban-app`: the desktop app
 - `assets/icon`: the application icon. `kitban-small.svg` is redrawn for 16 and 24 px
+- `assets/brand`: the AbyssinianSystems mark, and the cat drawn in the app
+- `assets/fonts`: Inter and JetBrains Mono, under the SIL Open Font License beside them
+- `assets/glyph`: the icons for statuses, card types and the sidebar, one folder for each set
 
 ## Test
 

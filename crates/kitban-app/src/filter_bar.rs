@@ -2,13 +2,14 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::searchable_list::SearchableListItem;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, IconName, Sizable as _, StyledExt as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, SharedString, Subscription, TestSupportExt as _, Window,
-    div, px,
+    Context, Entity, EventEmitter, SharedString, Subscription, TestSupportExt as _, Window, div, px,
 };
 use kitban_core::{Facet, FacetOption, Filter, Workspace};
+
+use crate::theme;
 
 /// One line in a facet's list.
 #[derive(Clone, PartialEq)]
@@ -35,7 +36,7 @@ struct FacetList {
 /// The user changed the filter.
 pub struct FilterChanged(pub Filter);
 
-/// The search field and lists that narrow down the cards.
+/// The lists that narrow down the cards, and the search field.
 pub struct FilterBar {
     filter: Filter,
     /// Items the filter lets through, and items in all.
@@ -49,7 +50,6 @@ impl EventEmitter<FilterChanged> for FilterBar {}
 
 fn title(facet: Facet) -> &'static str {
     match facet {
-        Facet::Project => "Project",
         Facet::Status => "Status",
         Facet::Assignee => "Assignee",
         Facet::Label => "Label",
@@ -121,7 +121,7 @@ impl FilterBar {
         }
     }
 
-    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         for facet in &self.facets {
@@ -133,30 +133,55 @@ impl FilterBar {
         self.changed(cx);
     }
 
-    fn render_facet(&self, facet: &FacetList, cx: &App) -> impl IntoElement + use<> {
+    /// The search field, which the title bar shows.
+    pub fn search(&self) -> impl IntoElement + use<> {
+        div().id("filter-text").test_support().w_full().child(
+            Input::new(&self.search)
+                .cleanable(true)
+                .bg(theme::CARD)
+                .border_color(theme::LINE)
+                .prefix(
+                    Icon::new(IconName::Search)
+                        .small()
+                        .text_color(theme::TEXT_MUTED),
+                ),
+        )
+    }
+
+    fn render_facet(&self, facet: &FacetList) -> impl IntoElement + use<> {
         let name = title(facet.facet);
-        let chosen = self.filter.chosen(facet.facet).len();
-        let muted = cx.theme().muted_foreground;
+        let label = match self.filter.chosen(facet.facet) {
+            [] => name.to_string(),
+            [key] => {
+                let chosen = facet.choices.iter().find(|choice| choice.0.key == *key);
+                format!("{name}: {}", chosen.map_or(key, |choice| &choice.0.name))
+            }
+            keys => format!("{name}: {}", keys.len()),
+        };
+        let active = !self.filter.chosen(facet.facet).is_empty();
+        let (edge, fill, ink) = if active {
+            (theme::TEAL, theme::TEAL_TINT, theme::TEAL_BRIGHT)
+        } else {
+            (theme::LINE, theme::CARD, theme::TEXT_SOFT)
+        };
         div()
             .id(SharedString::from(format!("filter-{name}")))
             .test_support()
             .flex_none()
-            .w(px(128.))
+            .max_w(px(220.))
             .child(
                 Combobox::new(&facet.list)
-                    .small()
+                    .bg(fill)
+                    .border_color(edge)
+                    .text_color(ink)
                     .menu_width(px(260.))
                     .search_placeholder("Search")
                     .render_trigger(move |_, _, _| {
                         h_flex()
-                            .w_full()
-                            .justify_between()
-                            .child(if chosen == 0 {
-                                name.to_string()
-                            } else {
-                                format!("{name}: {chosen}")
-                            })
-                            .child(Icon::new(IconName::ChevronDown).small().text_color(muted))
+                            .min_w_0()
+                            .gap(px(6.))
+                            .child(div().min_w_0().truncate().child(label.clone()))
+                            .child(Icon::new(IconName::ChevronDown).xsmall())
                     }),
             )
     }
@@ -165,35 +190,37 @@ impl FilterBar {
 impl Render for FilterBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (shown, all) = self.count;
+        let filtered = !self.filter.is_empty();
+        let cards = if all == 1 { "card" } else { "cards" };
+        let count = if filtered {
+            format!("{shown} of {all} {cards}")
+        } else {
+            format!("{all} {cards}")
+        };
         h_flex()
             .id("filters")
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .flex_wrap()
-            .px_4()
-            .pb_2()
             .gap_2()
-            .child(
-                div()
-                    .id("filter-text")
-                    .test_support()
-                    .w(px(220.))
-                    .child(Input::new(&self.search).small().cleanable(true)),
-            )
-            .children(self.facets.iter().map(|facet| self.render_facet(facet, cx)))
-            .when(!self.filter.is_empty(), |this| {
+            .text_sm()
+            .children(self.facets.iter().map(|facet| self.render_facet(facet)))
+            .when(filtered, |this| {
                 this.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{shown} of {all}")),
-                )
-                .child(
                     Button::new("clear-filters")
                         .ghost()
-                        .small()
+                        .font_medium()
+                        .text_color(theme::TEAL_BRIGHT)
                         .label("Clear filters")
                         .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
                 )
             })
+            .child(
+                div()
+                    .ml_auto()
+                    .text_size(px(13.))
+                    .text_color(theme::TEXT_MUTED)
+                    .child(count),
+            )
     }
 }

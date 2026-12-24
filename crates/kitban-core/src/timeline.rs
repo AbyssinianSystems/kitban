@@ -1,18 +1,38 @@
-use crate::{Card, Workspace};
+use crate::{Card, Project, Workspace};
 
+/// Every card shown, grouped by project.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Timeline<'a> {
-    /// Earliest start first, then earliest end.
-    pub dated: Vec<Card<'a>>,
-    pub undated: Vec<Card<'a>>,
+    /// In workspace order. Projects with no cards to show are left out.
+    pub groups: Vec<TimelineGroup<'a>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TimelineGroup<'a> {
+    pub project: &'a Project,
+    /// Earliest start first, then earliest end, then those without dates.
+    pub cards: Vec<Card<'a>>,
 }
 
 impl Workspace {
     pub fn timeline(&self) -> Timeline<'_> {
-        let (mut dated, undated): (Vec<_>, Vec<_>) =
-            self.cards().partition(|card| card.item.dates.is_some());
-        dated.sort_by_key(|card| card.item.dates.map(|dates| (dates.start, dates.end)));
-        Timeline { dated, undated }
+        let mut groups: Vec<TimelineGroup> = vec![];
+        for card in self.cards() {
+            match groups.last_mut() {
+                Some(group) if group.project.id == card.project.id => group.cards.push(card),
+                _ => groups.push(TimelineGroup {
+                    project: card.project,
+                    cards: vec![card],
+                }),
+            }
+        }
+        for group in &mut groups {
+            group.cards.sort_by_key(|card| {
+                let dates = card.item.dates.map(|dates| (dates.start, dates.end));
+                (dates.is_none(), dates)
+            });
+        }
+        Timeline { groups }
     }
 }
 
@@ -48,19 +68,30 @@ mod tests {
     }
 
     #[test]
-    fn projects_interleave_by_date_and_undated_items_stay_apart() {
+    fn cards_stay_with_their_project_in_date_order_with_undated_ones_last() {
         let workspace = Workspace {
             projects: vec![
-                project("one", &[("late", Some((20, 25))), ("someday", None)]),
+                project("one", &[("someday", None), ("late", Some((20, 25)))]),
+                project("empty", &[]),
                 project("two", &[("long", Some((5, 30))), ("short", Some((5, 6)))]),
             ],
             ..Workspace::default()
         };
         let timeline = workspace.timeline();
-        let ids = |cards: &[crate::Card]| -> Vec<String> {
-            cards.iter().map(|card| card.item.id.0.clone()).collect()
-        };
-        assert_eq!(ids(&timeline.dated), ["short", "long", "late"]);
-        assert_eq!(ids(&timeline.undated), ["someday"]);
+        let groups: Vec<(&str, Vec<&str>)> = timeline
+            .groups
+            .iter()
+            .map(|group| {
+                let ids = group.cards.iter().map(|card| card.item.id.0.as_str());
+                (group.project.title.as_str(), ids.collect())
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("one", vec!["late", "someday"]),
+                ("two", vec!["short", "long"])
+            ]
+        );
     }
 }

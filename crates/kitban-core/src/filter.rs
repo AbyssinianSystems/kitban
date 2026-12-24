@@ -2,12 +2,11 @@ use std::collections::BTreeMap;
 
 use crate::board::ColumnKey;
 use crate::columns::normalized;
-use crate::{Card, ItemKind, Workspace};
+use crate::{Card, ItemKind, ProjectId, Workspace};
 
 /// Something cards can be narrowed down by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Facet {
-    Project,
     /// The board column, so statuses sharing one are chosen together.
     Status,
     Assignee,
@@ -16,13 +15,7 @@ pub enum Facet {
 }
 
 impl Facet {
-    pub const ALL: [Self; 5] = [
-        Self::Project,
-        Self::Status,
-        Self::Assignee,
-        Self::Label,
-        Self::Kind,
-    ];
+    pub const ALL: [Self; 4] = [Self::Status, Self::Assignee, Self::Label, Self::Kind];
 }
 
 /// One value of a facet.
@@ -42,18 +35,21 @@ impl FacetOption {
     }
 }
 
-/// Which cards to show. A card must contain every word of `text` and match every
-/// facet that has values chosen, by having at least one of them.
+/// Which cards to show. A card must be of a project that is not hidden, contain
+/// every word of `text` and match every facet that has values chosen, by having
+/// at least one of them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
     pub text: String,
     /// Keys of the chosen options. A facet without any lets every card through.
     chosen: BTreeMap<Facet, Vec<String>>,
+    /// Kept as the hidden ones, so a project that loads later starts out shown.
+    hidden_projects: Vec<ProjectId>,
 }
 
 impl Filter {
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.chosen.is_empty()
+        self.text.trim().is_empty() && self.chosen.is_empty() && self.hidden_projects.is_empty()
     }
 
     /// Lets through only the options with these keys, or all if there are none.
@@ -67,6 +63,22 @@ impl Filter {
 
     pub fn chosen(&self, facet: Facet) -> &[String] {
         self.chosen.get(&facet).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn shows_project(&self, project: &ProjectId) -> bool {
+        !self.hidden_projects.contains(project)
+    }
+
+    pub fn toggle_project(&mut self, project: &ProjectId) {
+        if self.shows_project(project) {
+            self.hidden_projects.push(project.clone());
+        } else {
+            self.hidden_projects.retain(|hidden| hidden != project);
+        }
+    }
+
+    pub fn show_all_projects(&mut self) {
+        self.hidden_projects.clear();
     }
 
     fn allows(&self, facet: Facet, keys: &[&str]) -> bool {
@@ -113,13 +125,13 @@ impl Workspace {
             }
         };
         let keys = |facet| match facet {
-            Facet::Project => vec![card.project.id.0.clone()],
             Facet::Status => vec![column_key(&ColumnKey::of(card, &self.columns)).into()],
             Facet::Assignee => one_or_none(&card.item.assignees),
             Facet::Label => one_or_none(&card.item.labels),
             Facet::Kind => vec![kind_name(card.item.kind).into()],
         };
-        filter.matches_text(card)
+        filter.shows_project(&card.project.id)
+            && filter.matches_text(card)
             && filter.chosen.keys().all(|facet| {
                 let keys: Vec<String> = keys(*facet);
                 filter.allows(*facet, &keys.iter().map(String::as_str).collect::<Vec<_>>())
@@ -146,11 +158,6 @@ impl Workspace {
             std::iter::once(none).chain(names).collect()
         };
         match facet {
-            Facet::Project => self
-                .projects
-                .iter()
-                .map(|project| FacetOption::new(&project.id.0, &project.title))
-                .collect(),
             Facet::Status => self
                 .all_columns()
                 .iter()
@@ -167,9 +174,12 @@ impl Workspace {
         }
     }
 
-    /// Drops chosen options that no longer occur, which would hide every card
+    /// Drops chosen options and hidden projects that no longer occur, which would hide every card
     /// with nothing on screen to undo it.
     pub fn prune_filter(&mut self) {
+        let projects = &self.projects;
+        let is_open = |id: &ProjectId| projects.iter().any(|project| project.id == *id);
+        self.filter.hidden_projects.retain(is_open);
         for facet in Facet::ALL {
             let options = self.options(facet);
             let mut keys = self.filter.chosen(facet).to_vec();
@@ -254,8 +264,8 @@ mod tests {
             ["Fix login", "Login page"]
         );
         assert_eq!(
-            shown(&[(Facet::Label, &["bug"]), (Facet::Project, &["two"])], ""),
-            ["Docs"]
+            shown(&[(Facet::Label, &["bug"]), (Facet::Assignee, &["bo"])], ""),
+            ["Fix login"]
         );
         assert_eq!(shown(&[(Facet::Kind, &["Draft"])], ""), ["Login page"]);
     }
@@ -283,13 +293,29 @@ mod tests {
     }
 
     #[test]
-    fn options_that_are_gone_leave_the_filter() {
+    fn hiding_every_project_hides_every_card() {
         let mut workspace = workspace();
-        let keys = vec!["one".into(), "two".into()];
-        workspace.filter.choose(Facet::Project, keys);
+        let (one, two) = (ProjectId("one".into()), ProjectId("two".into()));
+        workspace.filter.toggle_project(&one);
+        assert_eq!(workspace.count(), (1, 3));
+        workspace.filter.toggle_project(&two);
+        assert_eq!(workspace.count(), (0, 3));
+        workspace.filter.toggle_project(&one);
+        assert_eq!(workspace.count(), (2, 3));
+        workspace.filter.show_all_projects();
+        assert!(workspace.filter.is_empty());
+    }
+
+    #[test]
+    fn choices_that_are_gone_leave_the_filter() {
+        let mut workspace = workspace();
+        let keys = vec!["bo".into(), "ada".into()];
+        workspace.filter.choose(Facet::Assignee, keys);
+        workspace.filter.toggle_project(&ProjectId("one".into()));
         workspace.projects.remove(0);
         workspace.prune_filter();
-        assert_eq!(workspace.filter.chosen(Facet::Project), ["two"]);
+        assert_eq!(workspace.filter.chosen(Facet::Assignee), ["ada"]);
+        assert_eq!(workspace.count(), (1, 1));
         workspace.projects.clear();
         workspace.prune_filter();
         assert!(workspace.filter.is_empty());

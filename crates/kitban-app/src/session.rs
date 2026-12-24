@@ -1,15 +1,15 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::io;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AsyncApp, ClipboardItem, Context, Entity, SharedString, Task, WeakEntity, Window,
-    div, px,
+    AsyncApp, ClipboardItem, Context, Div, Entity, SharedString, Task, WeakEntity, Window, div, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use kitban_core::{ColumnMap, Workspace};
@@ -17,11 +17,16 @@ use kitban_github::{
     Access, DeviceCode, Error, GitHub, LoadedProject, Poll, ProjectList, ProjectSummary, Token,
 };
 
+use crate::assets::{cat, sleeping_cat};
 use crate::board_view::BoardView;
+use crate::controls::{main_button, other_button, warning_box};
+use crate::icons::IconSet;
 use crate::projects_file::{OpenProjects, ProjectsFile};
 use crate::sample::sample_workspace;
-use crate::settings::SettingsFile;
+use crate::settings::{Settings, SettingsFile};
 use crate::shell::{Progress, Shell, ShellEvent, Source};
+use crate::theme;
+use crate::title_bar::{lockup, title_bar};
 
 /// Where the sign-in is kept in the system's credential store. Not GitHub's own
 /// address, so it cannot collide with what Git or other tools store.
@@ -54,6 +59,9 @@ pub struct Session {
     columns: ColumnMap,
     /// Why the settings could not be read or kept.
     settings_error: Option<SharedString>,
+    /// The settings could not be read, so the file may hold what the user set
+    /// before. It needs a backup before each save until one works.
+    back_up_settings: bool,
     today: Date,
     token: Option<Token>,
     stage: Stage,
@@ -83,13 +91,15 @@ enum Stage {
 impl Session {
     pub fn new(github: GitHub, files: Files, today: Date, cx: &mut Context<Self>) -> Self {
         let loaded = files.settings.as_ref().map(SettingsFile::load).transpose();
-        let (columns, settings_error) = match loaded {
-            Ok(columns) => (columns.unwrap_or_default(), None),
+        let (settings, settings_error) = match loaded {
+            Ok(settings) => (settings.unwrap_or_default(), None),
             Err(error) => {
-                let problem = format!("Your column settings could not be read: {error}");
-                (ColumnMap::default(), Some(problem.into()))
+                let problem = format!("Your settings could not be read: {error}");
+                (Settings::default(), Some(problem.into()))
             }
         };
+        let back_up_settings = settings_error.is_some();
+        settings.icons.apply(cx);
         let chosen = files
             .projects
             .as_ref()
@@ -97,8 +107,9 @@ impl Session {
         let mut session = Self {
             github,
             files,
-            columns,
+            columns: settings.columns(),
             settings_error,
+            back_up_settings,
             today,
             token: None,
             stage: Stage::Working("Checking your sign-in"),
@@ -389,6 +400,7 @@ impl Session {
             failed: self.failed.clone(),
             hidden_items: self.loaded.iter().map(|loaded| loaded.hidden_items).sum(),
             sees_private_items: self.token.as_ref().is_some_and(Token::sees_private_items),
+            loaded_at: self.loaded.iter().map(|loaded| loaded.loaded_at).min(),
         };
         shell.update(cx, |shell, cx| shell.update(workspace, progress, cx));
     }
@@ -413,26 +425,38 @@ impl Session {
             ShellEvent::ChooseProjects => this.list_projects(cx),
             ShellEvent::Refresh => this.open_projects(cx),
             ShellEvent::ShowPrivateItems => this.sign_in(Access::PrivateItems, cx),
-            ShellEvent::ColumnsChanged => this.keep_columns(&shell, cx),
+            ShellEvent::SettingsChanged => this.keep_settings(&shell, cx),
         })
         .detach();
         shell
     }
 
-    /// Takes over the column map the user changed in `shell` and saves it.
-    fn keep_columns(&mut self, shell: &Entity<Shell>, cx: &mut Context<Self>) {
+    /// Takes over what the user changed in `shell` and saves it.
+    fn keep_settings(&mut self, shell: &Entity<Shell>, cx: &mut Context<Self>) {
         self.columns = shell.read(cx).workspace(cx).columns.clone();
-        let saved = self
-            .files
-            .settings
-            .as_ref()
-            .map_or(Ok(()), |settings| settings.save(&self.columns));
-        self.settings_error = saved
+        let settings = Settings::new(&self.columns, IconSet::current(cx));
+        self.settings_error = self
+            .save_settings(&settings)
             .err()
-            .map(|error| format!("Your column settings were not saved: {error}").into());
+            .map(|error| format!("Your settings were not saved: {error}").into());
         shell.update(cx, |shell, cx| {
             shell.set_settings_error(self.settings_error.clone(), cx);
         });
+    }
+
+    fn save_settings(&mut self, settings: &Settings) -> io::Result<()> {
+        let Some(file) = &self.files.settings else {
+            return Ok(());
+        };
+        if self.back_up_settings {
+            file.back_up().map_err(|error| {
+                let problem = format!("the unreadable file could not be backed up: {error}");
+                io::Error::new(error.kind(), problem)
+            })?;
+        }
+        file.save(settings)?;
+        self.back_up_settings = false;
+        Ok(())
     }
 
     /// Runs a blocking GitHub call off the UI thread, with a fresh token. `done`
@@ -487,25 +511,33 @@ impl Session {
         cx.notify();
     }
 
-    fn render_signed_out(&self, error: Option<&SharedString>, cx: &Context<Self>) -> AnyElement {
-        panel("Kitban")
-            .child("See your GitHub projects on one board and one timeline.")
-            .children(error.map(|error| div().text_color(cx.theme().danger).child(error.clone())))
+    fn render_signed_out(&self, error: Option<&SharedString>, cx: &Context<Self>) -> Div {
+        v_flex()
+            .gap_6()
+            .child(headline("Herd your GitHub Projects"))
+            .child(
+                div()
+                    .max_w(px(400.))
+                    .text_size(px(17.))
+                    .line_height(px(26.))
+                    .text_color(theme::TEXT_SOFT)
+                    .child("One board and one timeline across all the projects you pick."),
+            )
+            .children(error.map(|error| warning_box().child(text(error.clone()))))
             .child(
                 h_flex()
-                    .gap_2()
+                    .flex_wrap()
+                    .gap_3()
                     .child(
-                        Button::new("sign-in")
-                            .primary()
+                        main_button("sign-in")
                             .label("Sign in with GitHub")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sign_in(Access::Boards, cx);
                             })),
                     )
                     .child(
-                        Button::new("sample")
-                            .ghost()
-                            .label("Look around with sample data")
+                        other_button("sample")
+                            .label("Open sample data")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let sample = sample_workspace(this.today);
                                 let shell = this.new_shell(sample, Source::Sample, cx);
@@ -513,148 +545,213 @@ impl Session {
                             })),
                     ),
             )
-            .into_any_element()
+            .child(div().max_w(px(400.)).text_color(theme::TEXT_MUTED).child(
+                "Kitban asks to read your projects and organizations. It changes nothing on \
+                 GitHub.",
+            ))
     }
 
-    fn render_approving(
-        &self,
-        code: &DeviceCode,
-        access: Access,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn render_approving(&self, code: &DeviceCode, access: Access, cx: &Context<Self>) -> Div {
         let user_code = code.user_code.clone();
         let address = code.verification_uri.clone();
-        panel("Enter this code on GitHub")
+        let short_address = address.trim_start_matches("https://").to_string();
+        v_flex()
+            .gap_6()
+            .child(headline("Enter this code on GitHub"))
             .child(
                 div()
-                    .text_2xl()
-                    .font_semibold()
+                    .self_start()
+                    .px(px(28.))
+                    .py(px(18.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(theme::LINE_STRONG)
+                    .bg(theme::CARD)
+                    .font_family(theme::MONO)
+                    .font_medium()
+                    .text_size(px(36.))
+                    .line_height(px(44.))
                     .child(code.user_code.clone()),
             )
             .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("Kitban continues once you approve it at {address}")),
+                v_flex()
+                    .text_size(px(15.))
+                    .line_height(px(24.))
+                    .text_color(theme::TEXT_SOFT)
+                    .child("Kitban continues once you approve it at")
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .text_sm()
+                            .child(short_address),
+                    ),
             )
             .when(access == Access::PrivateItems, |this| {
-                this.child(
+                this.child(warning_box().max_w(px(480.)).child(text(
                     "GitHub has no read-only option for private repositories, so it will ask you \
                      to grant full access to them. Kitban only reads.",
-                )
+                )))
             })
             .child(
                 h_flex()
-                    .gap_2()
+                    .flex_wrap()
+                    .gap_3()
                     .child(
-                        Button::new("open-github")
-                            .primary()
+                        main_button("open-github")
                             .label("Copy code and open GitHub")
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(user_code.clone()));
                                 cx.open_url(&address);
                             }),
                     )
-                    .child(
-                        Button::new("cancel")
-                            .ghost()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.task = Task::ready(());
-                                // Asking for private items keeps the earlier sign-in.
-                                if this.token.is_some() {
-                                    this.open_projects(cx);
-                                } else {
-                                    this.show(Stage::SignedOut(None), cx);
-                                }
-                            })),
-                    ),
+                    .child(other_button("cancel").label("Cancel").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.task = Task::ready(());
+                            // Asking for private items keeps the earlier sign-in.
+                            if this.token.is_some() {
+                                this.open_projects(cx);
+                            } else {
+                                this.show(Stage::SignedOut(None), cx);
+                            }
+                        },
+                    ))),
             )
-            .into_any_element()
     }
 
-    fn render_choosing(&self, list: &ProjectList, cx: &Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let rows = list.projects.iter().map(|project| {
-            let toggled = project.clone();
-            h_flex()
-                .gap_2()
-                .child(
-                    Checkbox::new(SharedString::from(format!("project-{}", project.id.0)))
-                        .label(project.title.clone())
-                        .checked(self.chosen.contains(project))
-                        .on_change(cx.listener(move |this, _, _, cx| this.toggle(&toggled, cx))),
-                )
+    fn render_choosing(&self, list: &ProjectList, cx: &Context<Self>) -> Div {
+        // Owners in the order GitHub lists them, the user first.
+        let mut owners: Vec<&str> = vec![];
+        for project in &list.projects {
+            if !owners.contains(&project.owner.as_str()) {
+                owners.push(&project.owner);
+            }
+        }
+        let groups = owners.into_iter().map(|owner| {
+            let projects = list.projects.iter();
+            let rows = projects
+                .filter(|project| project.owner == owner)
+                .map(|project| self.render_choice(project, cx));
+            v_flex()
+                .flex_none()
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(project.owner.clone()),
+                        .px(px(10.))
+                        .pt(px(10.))
+                        .pb(px(6.))
+                        .text_size(px(13.))
+                        .text_color(theme::TEXT_MUTED)
+                        .child(owner.to_string()),
                 )
+                .children(rows)
         });
-        panel("Choose projects")
+        let open = match self.chosen.len() {
+            0 => "Open projects".to_string(),
+            1 => "Open 1 project".to_string(),
+            count => format!("Open {count} projects"),
+        };
+        v_flex()
+            .w_full()
+            .max_w(px(680.))
+            .h_full()
+            .px_5()
+            .py_10()
+            .gap_4()
             .child(
-                v_flex()
-                    .id("project-list")
-                    .max_h(px(360.))
-                    .gap_2()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
-            .when(list.projects.is_empty(), |this| {
-                this.child("GitHub shows no open projects for this sign-in.")
-            })
-            .children(list.warnings.iter().map(|warning| {
                 div()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(warning.clone())
-            }))
-            .child(div().text_sm().text_color(muted).child(
+                    .flex_none()
+                    .text_2xl()
+                    .font_semibold()
+                    .child("Choose projects"),
+            )
+            .map(|this| {
+                if list.projects.is_empty() {
+                    return this.child("GitHub shows no open projects for this sign-in.");
+                }
+                this.child(
+                    v_flex()
+                        .id("project-list")
+                        .min_h_0()
+                        .p_2()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(theme::LINE)
+                        .bg(theme::CARD)
+                        .overflow_y_scroll()
+                        .children(groups),
+                )
+            })
+            .children(
+                list.warnings
+                    .iter()
+                    .map(|warning| warning_box().flex_none().child(text(warning.clone()))),
+            )
+            .child(div().flex_none().text_color(theme::TEXT_MUTED).child(
                 "Is an organization missing? One of its owners may need to approve Kitban first.",
             ))
             .child(
                 h_flex()
-                    .gap_2()
+                    .flex_none()
+                    .justify_between()
+                    .gap_3()
                     .child(
-                        Button::new("open-projects")
-                            .primary()
-                            .label("Open")
+                        main_button("open-projects")
+                            .label(open)
                             .disabled(self.chosen.is_empty())
                             .on_click(cx.listener(|this, _, _, cx| this.open_projects(cx))),
                     )
                     .child(self.sign_out_button(&list.login, cx)),
             )
-            .into_any_element()
     }
 
-    fn render_failed(&self, message: &SharedString, cx: &Context<Self>) -> AnyElement {
-        panel("That did not work")
-            .child(message.clone())
+    fn render_choice(
+        &self,
+        project: &ProjectSummary,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let toggled = project.clone();
+        Checkbox::new(SharedString::from(format!("project-{}", project.id.0)))
+            .label(project.title.clone())
+            .checked(self.chosen.contains(project))
+            .items_center()
+            .w_full()
+            .h(px(44.))
+            .px(px(10.))
+            .rounded(px(10.))
+            .font_medium()
+            .hover(|style| style.bg(theme::ELEVATED))
+            .on_change(cx.listener(move |this, _, _, cx| this.toggle(&toggled, cx)))
+    }
+
+    fn render_failed(&self, message: &SharedString, cx: &Context<Self>) -> Div {
+        v_flex()
+            .gap_6()
+            .child(headline("That did not work"))
+            .child(warning_box().max_w(px(480.)).child(text(message.clone())))
             .child(
                 h_flex()
-                    .gap_2()
+                    .flex_wrap()
+                    .gap_3()
                     .child(
-                        Button::new("retry")
-                            .primary()
+                        main_button("retry")
                             .label("Try again")
                             .on_click(cx.listener(|this, _, _, cx| this.list_projects(cx))),
                     )
                     .when(self.shell.is_some(), |this| {
                         this.child(
-                            Button::new("back")
-                                .ghost()
+                            other_button("back")
                                 .label("Back to your projects")
                                 .on_click(cx.listener(|this, _, _, cx| this.open_projects(cx))),
                         )
                     })
                     .child(self.sign_out_button("GitHub", cx)),
             )
-            .into_any_element()
     }
 
     fn sign_out_button(&self, account: &str, cx: &Context<Self>) -> Button {
         Button::new("sign-out")
             .ghost()
+            .large()
+            .h(px(44.))
             .label(format!("Sign out of {account}"))
             .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))
     }
@@ -698,30 +795,76 @@ async fn approve(
     }
 }
 
-fn panel(title: &'static str) -> gpui_kit::Div {
+fn headline(text: &'static str) -> Div {
+    div()
+        .text_size(px(44.))
+        .line_height(px(48.))
+        .font_semibold()
+        .child(text)
+}
+
+/// Text beside an icon, which wraps instead of pushing past the edge.
+fn text(text: impl Into<SharedString>) -> Div {
+    div().flex_1().min_w_0().child(text.into())
+}
+
+/// A screen with the cat looking on from the corner, where there is room.
+fn beside_the_cat(content: Div, window: &Window) -> Div {
+    let width = window.viewport_size().width;
+    let size = (width * 0.44).min(px(600.));
     v_flex()
-        .w(px(480.))
+        .relative()
+        .size_full()
+        .overflow_hidden()
+        .justify_center()
+        .when(width >= px(900.), |this| {
+            this.child(cat(size).absolute().right(width * 0.05).bottom(px(-90.)))
+        })
+        .child(
+            content
+                .max_w(px(620.))
+                .pl((width * 0.065).clamp(px(24.), px(96.)))
+                .pr_6()
+                .pb(px(72.)),
+        )
+}
+
+fn working(what: &str) -> Div {
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
         .gap_4()
-        .child(div().text_lg().font_semibold().child(title))
+        .pb(px(48.))
+        .text_color(theme::TEXT_MUTED)
+        .child(sleeping_cat())
+        .child(format!("{what}…"))
 }
 
 impl Render for Session {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match &self.stage {
             Stage::Open(shell) => return shell.clone().into_any_element(),
-            Stage::Working(what) => div().child(format!("{what}…")).into_any_element(),
-            Stage::SignedOut(error) => self.render_signed_out(error.as_ref(), cx),
-            Stage::Approving(code, access) => self.render_approving(code, *access, cx),
-            Stage::Choosing(list) => self.render_choosing(list, cx),
-            Stage::Failed(message) => self.render_failed(message, cx),
+            Stage::Working(what) => working(what),
+            Stage::SignedOut(error) => {
+                beside_the_cat(self.render_signed_out(error.as_ref(), cx), window)
+            }
+            Stage::Approving(code, access) => {
+                beside_the_cat(self.render_approving(code, *access, cx), window)
+            }
+            Stage::Failed(message) => beside_the_cat(self.render_failed(message, cx), window),
+            Stage::Choosing(list) => v_flex()
+                .size_full()
+                .items_center()
+                .child(self.render_choosing(list, cx)),
         };
         v_flex()
             .size_full()
-            .items_center()
-            .justify_center()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(content)
+            .bg(theme::BACKGROUND)
+            .text_color(theme::TEXT)
+            .text_sm()
+            .child(title_bar().child(lockup()))
+            .child(div().flex_1().min_h_0().w_full().child(content))
             .into_any_element()
     }
 }
