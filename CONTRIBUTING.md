@@ -4,19 +4,21 @@
 
 | Branch | Purpose | How changes get in |
 | --- | --- | --- |
-| `release/X.Y` | Work for one release | Squash merge from a work branch |
-| `release/vX.Y.Z` | The version commit of one release | Made by the release workflow |
-| `main` | Released code | Merge commit from `release/vX.Y.Z`, or from `hotfix/` for the files below |
+| `main` | The next version | Squash merge from a work branch |
+| `release/X.Y` | A version being finished | Squash merge of a fix for it |
+| `merge-up/X.Y` | Brings `release/X.Y` and its tag up into `main` | Made by the Merge up workflow, merged with a merge commit |
 
-Start each piece of work on a new branch from the open `release/X.Y` branch, and open the pull request against it. Don't reuse a branch name after its pull request merges. Run `scripts/check.sh` before you push. It checks the crates you changed, and CI runs the full suite on Windows and Linux.
+`main` is not what users run: the `v*` tags are. Everything on `main` when a release branch is cut ships in that release, so merge only finished changes, or keep them switched off.
 
-A pull request merges when every check on it has passed, required or not. It does not have to be up to date with the release branch. If the release branch turns red after a merge, the person who merged fixes or reverts that change before anything else merges.
+Start each piece of work on a new branch from `main`, and open the pull request against `main`. Only a fix for the version being finished branches from `release/X.Y` and goes back there. It reaches `main` by merging up. Don't reuse a branch name after its pull request merges. Run `scripts/check.sh` before you push, or `scripts/check.sh origin/release/X.Y` for a fix that goes there. It checks the crates you changed, and CI runs the full suite on Windows and Linux.
 
-A few files only take effect from `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. A new or fixed one goes to `main` in its own pull request from a `hotfix/` branch. The release app then merges `main` into the open release branch, when the maintainer runs the release workflow in `merge-main` mode. See [Merging main into the release branch](#merging-main-into-the-release-branch).
+A pull request merges when every check on it has passed, required or not. It does not have to be up to date with its base. If the base turns red after a merge, the person who merged fixes or reverts that change before anything else merges.
 
-macOS runs only on pull requests into `main`, where it is required.
+macOS does not run on pull requests. It runs once, as a warning, when a release branch is cut, and in the release build, which cannot pass without it.
 
-Never squash a release branch into `main`. semantic-release reads the individual commits, and a squash hides them. Never force-push.
+Contributors who can't write to this repository open pull requests from a fork. The maintainer reads those before they merge.
+
+Never squash a merge up: `main` would be left without the release branch's commits. Never force-push.
 
 ## Names
 

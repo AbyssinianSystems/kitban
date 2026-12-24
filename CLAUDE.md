@@ -10,20 +10,21 @@ Read the README for setup, and CONTRIBUTING.md for branches, names, releases and
 
 ## Working on an issue
 
-- Branch from the open `release/X.Y` branch and open the pull request against it.
-- Only a new or fixed file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. Use a `hotfix/` branch, open the pull request as a draft, wait for Rihoj, and use `merge_method=merge`. After it merges, ask Rihoj to run the release workflow in `merge-main` mode, which merges `main` into the release branch.
-- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch.
-- Before pushing, run `scripts/check.sh`. Do not repeat the full suite locally.
+- `main` is the next version and always takes work. Everything on it when a release branch is cut ships, so merge only finished changes, or keep them switched off.
+- Branch from `main` and open the pull request against `main`. A fix for the version being finished branches from `release/X.Y` and targets that instead.
+- Before pushing, run `scripts/check.sh` (`scripts/check.sh origin/release/X.Y` for a fix that goes there). Do not repeat the full suite locally.
 - Turn on auto-merge when the pull request opens. From a cloud session:
   `gh api -X PUT repos/AbyssinianSystems/kitban/pulls/N/ccr/auto_merge -f merge_method=squash`
-- Leave auto-merge off on a draft pull request.
-- Never force-push.
-- A work branch does not have to be up to date. To resolve a conflict, merge the release branch into it.
-- After the merge, check CI on the release branch for your commit. If it is red, fix or revert it and tell the coordinator.
+- Only a merge up (`merge-up/X.Y`) uses `merge_method=merge`.
+- Leave auto-merge off on a draft, and on any pull request Rihoj has to read.
+- Open a change to a release workflow (`release.yml`, `build.yml`, `merge-up.yml`, `mac-early.yml`) or a release script (`.github/scripts/release`, `scripts/package.sh`) as a draft and wait for Rihoj.
+- Never force-push. Never rebase `main` or a release branch.
+- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch.
+- A work branch does not have to be up to date. To resolve a conflict, merge the target branch into it.
+- After the merge, check CI on that branch for your commit. If it is red, fix or revert it and tell the coordinator.
+- After a fix on `release/X.Y`, follow the pull request that merges it up into `main` until it has merged. If it conflicts or is red, fix it on `merge-up/X.Y`. Never merge `main` into `release/X.Y`.
 - Do not stack pull requests.
-- Put "Part of #N" in the pull request text. The release pull request lists "Closes #N" for each issue.
-- macOS does not run on work pull requests. Do not add it.
-- Windows and Linux tests run on every work pull request and are required.
-- Only Rihoj starts the release workflow. Never run it, tag or create a release without their word.
-- The release workflow is `.github/workflows/release.yml`, and its scripts are in `.github/scripts/release`. "Releasing" in CONTRIBUTING.md describes its modes. That includes `dry-run` and `merge-main`: ask Rihoj to start them.
-- The first steps of its `build` job repeat the `check` job of `ci.yml`, and it posts its results under that job's names. Change the two together.
+- Put "Closes #N" in the pull request text, or "Part of #N" if it doesn't finish the issue. Write it in a fix for a release branch too: the merge up repeats it.
+- Windows and Linux tests run on every pull request and are required. macOS does not run there. Do not add it.
+- Never use `pull_request_target`.
+- Only Rihoj starts the release workflow. Never run it, cut a release branch, tag, or create or approve a release without their word. That includes a dry run. How it works: "Releasing" in CONTRIBUTING.md.

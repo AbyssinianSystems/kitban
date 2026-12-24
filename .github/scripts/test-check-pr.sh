@@ -26,16 +26,20 @@ expect pass 'fix: a crash' fix/crash release/0.2 false
 expect fail 'fix: a crash' crash release/0.2
 expect fail 'fix: a crash' fix/Crash release/0.2
 expect pass 'Bump jiff from 0.2.1 to 0.2.2' dependabot/cargo/jiff-0.2.2 release/0.2
-expect fail 'chore: a release' release/next release/0.2
-expect fail 'chore: a release' release/v0.2 release/0.2
 
 # Into main
-expect pass 'chore(release): 0.2.0' release/v0.2.0 main
-expect fail 'chore(release): 0.2.0' release/v0.2.0 main false
-expect fail 'chore(release): 0.2.0' release/0.2 main
-expect pass 'ci: fix the release workflow' hotfix/release-workflow main
-expect fail 'ci: fix the release workflow' hotfix/release-workflow main false
-expect fail 'feat: filter the board' feature/filter main
-expect fail 'Bump jiff from 0.2.1 to 0.2.2' dependabot/cargo/jiff-0.2.2 main
+expect pass 'feat: filter the board' feature/filter main
+expect pass 'feat: filter the board' feature/filter main false
+expect pass 'Bump jiff from 0.2.1 to 0.2.2' dependabot/cargo/jiff-0.2.2 main
+expect fail 'chore(release): 0.2.0' release/v0.2.0 main
+expect fail 'chore: merge 0.2 into main' release/0.2 main
+
+# Merging up
+expect pass 'chore: merge 0.2 into main' merge-up/0.2 main
+expect pass 'chore: merge 0.2 into release/0.3' merge-up/0.2 release/0.3
+expect fail 'chore: merge 0.2 into main' merge-up/0.2 main false
+expect fail 'chore: merge 0.2 into main' merge-up/0.2 feature/filter
+expect fail 'chore: merge 0.2 into main' merge-up/0.2.0 main
+expect fail 'Merge 0.2 into main' merge-up/0.2 main
 
 exit "$failed"

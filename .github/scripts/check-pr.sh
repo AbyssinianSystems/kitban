@@ -11,7 +11,7 @@ fail() {
 
 title='^(feat|fix|perf|refactor|docs|test|build|ci|style|chore|revert)(\([a-z0-9._/-]+\))?!?: [^ ].*$'
 # https://conventionalbranch.org, plus the names coding agents choose.
-branch='^(feature|feat|bugfix|fix|hotfix|release|chore|ai|claude|codex|copilot|cursor)/[a-z0-9]+([.-][a-z0-9]+)*$'
+branch='^(feature|feat|bugfix|fix|hotfix|merge-up|chore|ai|claude|codex|copilot|cursor)/[a-z0-9]+([.-][a-z0-9]+)*$'
 # Dependabot and Renovate choose their own names and titles.
 bot='^(dependabot|renovate)/.+$'
 
@@ -22,17 +22,14 @@ if [[ ! $HEAD_REF =~ $bot ]]; then
     fail "The branch must follow Conventional Branch, such as 'feature/label-filter'."
 fi
 
+# release/X.Y is where a version is finished. Nothing merges from it: the release
+# app brings it to main, or to the next release branch, from merge-up/X.Y.
 number='(0|[1-9][0-9]*)'
-# Work collects on release/X.Y. The release workflow puts the version commit on release/vX.Y.Z.
-open_release="^release/$number\.$number$"
-version_branch="^release/v$number\.$number\.$number$"
-if [[ $HEAD_REF == release/* && ! $HEAD_REF =~ $open_release && ! $HEAD_REF =~ $version_branch ]]; then
-  fail "A release branch must be named 'release/0.2', or 'release/v0.2.0' for its version commit."
-fi
-
-# hotfix/ is for files that only take effect from main, such as the release workflow.
-if [[ $BASE_REF == main && ! ($SAME_REPO == true && ($HEAD_REF =~ $version_branch || $HEAD_REF == hotfix/*)) ]]; then
-  fail "Only release/vX.Y.Z and hotfix/ branches merge into main. Change this pull request's base to the open release branch."
+merge_up="^merge-up/$number\.$number$"
+if [[ $HEAD_REF == release/* ]]; then
+  fail "A release branch is not merged itself. The Merge up workflow opens a pull request from merge-up/X.Y."
+elif [[ $HEAD_REF == merge-up/* && ! ($SAME_REPO == true && $HEAD_REF =~ $merge_up && $BASE_REF =~ ^(main|release/$number\.$number)$) ]]; then
+  fail "merge-up/X.Y belongs to the Merge up workflow, into main or the next release branch."
 fi
 
 exit "$failed"
