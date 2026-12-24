@@ -4,47 +4,62 @@
 
 | Branch | Purpose | How changes get in |
 | --- | --- | --- |
-| `release/vX.Y.Z` | Work for one release | Squash merge from a work branch |
-| `main` | Released code | Merge commit from a release branch only |
+| `release/X.Y` | Work for one release | Squash merge from a work branch |
+| `release/vX.Y.Z` | The version commit of one release | Made by the release workflow |
+| `main` | Released code | Merge commit from `release/vX.Y.Z`, or from `hotfix/` for the files below |
 
-Start work from the open release branch and open the pull request against it.
+Start each piece of work on a new branch from the open `release/X.Y` branch, and open the pull request against it. Don't reuse a branch name after its pull request merges. Run `scripts/check.sh` before you push. It checks the crates you changed, and CI runs the full suite on Windows and Linux.
 
-Never squash a release branch into `main`. semantic-release reads the individual commits, and a squash hides them.
+A pull request merges when every check on it has passed, required or not. It does not have to be up to date with the release branch. If the release branch turns red after a merge, the person who merged fixes or reverts that change before anything else merges.
+
+A few files only take effect from `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. A new or fixed one goes to `main` in its own pull request from a `hotfix/` branch. The release app then merges `main` into the open release branch. That app is not set up yet, so until it is, the release branch stays behind `main` after such a fix.
+
+macOS runs only on pull requests into `main`, where it is required.
+
+Never squash a release branch into `main`. semantic-release reads the individual commits, and a squash hides them. Never force-push.
 
 ## Names
 
-Branches follow [Conventional Branch](https://conventionalbranch.org): `feature/label-filter`, `bugfix/empty-column`, `chore/update-gpui`.
+Branches follow [Conventional Branch](https://conventionalbranch.org): `feature/label-filter`, `bugfix/empty-column`, `chore/update-gpui`. `claude/` is also allowed, and Dependabot's own branches are exempt.
 
-Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org), because the title becomes the squash commit. Commits inside a work branch should follow it too, but only the title is checked.
+Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org), because the title becomes the squash commit. Only the title is checked, not the commits inside a work branch. Mark a breaking change with `!` in the title.
 
 | Title | Release |
 | --- | --- |
 | `fix: ...`, `perf: ...`, `revert: ...` | Patch |
 | `feat: ...` | Minor |
-| `feat!: ...`, or a `BREAKING CHANGE:` footer | Minor until 1.0, then major |
+| `feat!: ...` | Minor until 1.0, then major |
 | `docs`, `test`, `build`, `ci`, `style`, `refactor`, `chore` | None |
 
 ## Releasing
 
-1. Create `release/vX.Y.Z` from `main`, named for the version you expect: the next minor if it will hold a `feat`, or the next patch if it holds only fixes.
-2. Squash merge work into it. The macOS check still runs here but does not block a merge, because GitHub often has no macOS machine free. `main` requires it, so look at it before you release.
-3. Open a pull request from it into `main`, titled `chore: release vX.Y.Z`. A check compares the branch name with the version semantic-release works out. If they differ, create a branch with the right name from the same commit and open the pull request from that.
-4. Merge with a merge commit. The Release workflow pushes the `vX.Y.Z` tag and publishes a GitHub release with notes. It attaches no builds yet.
+Only the maintainer starts a release. **The release workflow is not built yet, so nothing can be released today.** Merging into `main` publishes nothing.
 
-An urgent fix is a patch release: start its branch from `main`, even when a larger release is open. If two release branches are open, re-run the check on the second one after the first is merged, because its version may have changed.
+The plan, once the workflow exists:
 
-The tag is the version of record. Nothing is committed back to `main`, so the version in `Cargo.toml` does not change on release.
+1. Work collects on `release/X.Y`, cut from `main`.
+2. The workflow, started by hand, works out the version from the pull request titles and stops if it does not belong to `release/X.Y`. It puts the version commit on `release/vX.Y.Z`, which updates `Cargo.toml` and `Cargo.lock`.
+3. It builds and tests that commit on Windows, Linux and macOS, then opens a draft pull request into `main`. The pull request lists `Closes #N` for each issue.
+4. After the maintainer approves, a second step merges with a merge commit, tags the tested commit and puts the same files in a draft release. Nothing is rebuilt.
+5. The maintainer checks each platform by hand and publishes the draft.
 
-To leave 0.x, remove the `breaking` rule from `.releaserc.json` and merge a breaking change.
+A patch reuses the `release/X.Y` name, cut again from `main` after the old branch is deleted. It takes fixes only.
+
+Nobody edits versions or tags by hand. To leave 0.x, remove the `breaking` rule from `.releaserc.json` and merge a breaking change.
 
 ## Repository settings
 
-An administrator applies these once:
+The rulesets are saved in `.github/rulesets`. An administrator applies them:
 
 ```sh
-gh api -X PATCH repos/AbyssinianSystems/kitban \
+repo=repos/AbyssinianSystems/kitban
+gh api -X PATCH $repo -F allow_auto_merge=true \
   -F allow_squash_merge=true -F allow_merge_commit=true -F allow_rebase_merge=false \
-  -f squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=COMMIT_MESSAGES
-gh api repos/AbyssinianSystems/kitban/rulesets --input .github/rulesets/main.json
-gh api repos/AbyssinianSystems/kitban/rulesets --input .github/rulesets/release.json
+  -f squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=BLANK
+
+# A new ruleset
+gh api $repo/rulesets --input .github/rulesets/main.json
+
+# A change to one that exists. Find its id with: gh api $repo/rulesets
+gh api -X PUT $repo/rulesets/ID --input .github/rulesets/main.json
 ```
