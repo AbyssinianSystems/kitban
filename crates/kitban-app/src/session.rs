@@ -11,7 +11,7 @@ use gpui_kit::{
     WeakEntity, Window, div, px,
 };
 use jiff::{civil::Date, tz::TimeZone};
-use kitban_core::{ColumnMap, Move, ProjectId, Workspace};
+use kitban_core::{ColumnMap, ColumnOrder, Move, ProjectId, Workspace};
 use kitban_github::{
     Access, DeviceCode, Error, GitHub, LoadedProject, Poll, ProjectList, ProjectSummary, Token,
 };
@@ -72,6 +72,7 @@ pub struct Session {
     github: GitHub,
     files: Files,
     columns: ColumnMap,
+    column_order: ColumnOrder,
     /// Why the settings could not be read or kept.
     settings_error: Option<SharedString>,
     /// What the user set since the last save that worked.
@@ -142,6 +143,7 @@ impl Session {
             github,
             files,
             columns: settings.columns(),
+            column_order: settings.column_order(),
             settings_error,
             unsaved_settings: vec![],
             today,
@@ -623,6 +625,7 @@ impl Session {
         let workspace = Workspace {
             projects,
             columns: self.columns.clone(),
+            column_order: self.column_order.clone(),
             ..Workspace::default()
         };
         let progress = Progress {
@@ -644,6 +647,7 @@ impl Session {
         cx: &mut Context<Self>,
     ) -> Entity<Shell> {
         workspace.columns = self.columns.clone();
+        workspace.column_order = self.column_order.clone();
         let today = self.today;
         let board = cx.new(|_| BoardView::new(workspace));
         if source != Source::Sample {
@@ -652,7 +656,7 @@ impl Session {
             })
             .detach();
         }
-        let shell = cx.new(|_| Shell::new(board, source, today));
+        let shell = cx.new(|cx| Shell::new(board, source, today, cx));
         shell.update(cx, |shell, cx| {
             shell.set_settings_error(self.settings_error.clone(), cx);
         });
@@ -705,12 +709,14 @@ impl Session {
         shell: &Entity<Shell>,
         cx: &mut Context<Self>,
     ) {
-        self.columns = shell.read(cx).workspace(cx).columns.clone();
+        let workspace = shell.read(cx).workspace(cx);
+        self.columns = workspace.columns.clone();
+        self.column_order = workspace.column_order.clone();
         let Some(file) = &self.files.settings else {
             return;
         };
         self.unsaved_settings.push(change);
-        let held = Settings::new(&self.columns, IconSet::current(cx));
+        let held = Settings::new(&self.columns, &self.column_order, IconSet::current(cx));
         let saved = file.change(&self.unsaved_settings, held);
         if saved.is_ok() {
             self.unsaved_settings.clear();
