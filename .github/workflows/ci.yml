@@ -17,6 +17,10 @@ concurrency:
 
 jobs:
   check:
+    # Not on the release pull request: the Release workflow has already run
+    # these steps on its commit, on all three systems, and posts the results
+    # under this job's names. See release.yml.
+    if: ${{ !(github.base_ref == 'main' && startsWith(github.head_ref, 'release/v')) }}
     strategy:
       fail-fast: false
       matrix:

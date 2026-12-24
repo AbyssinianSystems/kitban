@@ -25,3 +25,5 @@ Read the README for setup, and CONTRIBUTING.md for branches, names, releases and
 - macOS does not run on work pull requests. Do not add it.
 - Windows and Linux tests run on every work pull request and are required.
 - Only Rihoj starts the release workflow. Never run it, tag or create a release without their word.
+- The release workflow is `.github/workflows/release.yml`, and its scripts are in `.github/scripts/release`. "Releasing" in CONTRIBUTING.md describes its modes. That includes `dry-run` and `merge-main`: ask Rihoj to start them.
+- The first steps of its `build` job repeat the `check` job of `ci.yml`, and it posts its results under that job's names. Change the two together.
