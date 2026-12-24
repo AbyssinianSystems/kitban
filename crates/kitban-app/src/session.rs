@@ -23,7 +23,7 @@ use crate::controls::{main_button, other_button, warning_box};
 use crate::icons::IconSet;
 use crate::projects_file::{OpenProjects, ProjectsFile};
 use crate::sample::sample_workspace;
-use crate::settings::{SettingChange, Settings, SettingsFile};
+use crate::settings::{SettingChange, Settings, SettingsFile, UnsavedChanges};
 use crate::shared_token::SharedToken;
 use crate::shell::{Progress, Shell, ShellEvent, Source};
 use crate::theme;
@@ -80,7 +80,7 @@ pub struct Session {
     /// screen until Kitban closes, because nothing else leads to them.
     settings_backups: Vec<PathBuf>,
     /// What the user set since the last save that worked.
-    unsaved_settings: Vec<SettingChange>,
+    unsaved_settings: UnsavedChanges,
     today: Date,
     token: Option<Token>,
     /// The same token for calls in the background, which may refresh it.
@@ -150,7 +150,7 @@ impl Session {
             column_order: settings.column_order(),
             settings_error,
             settings_backups: vec![],
-            unsaved_settings: vec![],
+            unsaved_settings: UnsavedChanges::new(settings),
             today,
             token: None,
             shared_token: None,
@@ -720,11 +720,9 @@ impl Session {
         let Some(file) = &self.files.settings else {
             return;
         };
-        self.unsaved_settings.push(change);
         let held = Settings::new(&self.columns, &self.column_order, IconSet::current(cx));
-        match file.change(&self.unsaved_settings, held) {
+        match file.change(change, &mut self.unsaved_settings, held) {
             Ok(backup) => {
-                self.unsaved_settings.clear();
                 self.settings_error = None;
                 if let Some(backup) = backup
                     && !self.settings_backups.contains(&backup)

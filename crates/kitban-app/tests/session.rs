@@ -556,6 +556,37 @@ fn settings_mended_after_a_failed_save_are_kept(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_change_that_was_not_saved_gives_way_only_to_a_newer_choice(cx: &mut TestAppContext) {
+    // What another copy of Kitban saves in between, and the icons to end up with.
+    for (saved, icons) in [
+        (json!({"columns": {}, "icons": "solid"}), "solid"),
+        (json!({"columns": {"Backlog": "Todo"}}), "color"),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        std::fs::write(&path, r#"{"columns": {}}"#).unwrap();
+        let files = with_settings(SettingsFile::new(&path));
+        let window = open_with(cx, &stand_in(vec![]), files);
+        click(cx, window, "sample");
+        click(cx, window, "show-settings");
+
+        // A folder where a save writes its draft makes the save fail.
+        let draft = folder.path().join("settings.json.new");
+        std::fs::create_dir(&draft).unwrap();
+        click(cx, window, "Color");
+        assert!(problems(cx, window).starts_with("Your settings were not saved: "));
+        std::fs::remove_dir(&draft).unwrap();
+
+        std::fs::write(&path, saved.to_string()).unwrap();
+        send_in_review_to_in_progress(cx, window);
+        assert!(!shows(cx, window, "problems"));
+        let now = read_json(&path);
+        assert_eq!(now["icons"], icons);
+        assert_eq!(now["columns"]["in review"], "In progress");
+    }
+}
+
+#[gpui_kit::test]
 fn unreadable_settings_that_cannot_be_copied_are_not_replaced(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     // Names end at 255 characters, so this one has no room for ".bad". The draft
