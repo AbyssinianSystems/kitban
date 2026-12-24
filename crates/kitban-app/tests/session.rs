@@ -561,7 +561,8 @@ fn changing_a_setting_keeps_a_copy_of_unreadable_settings(cx: &mut TestAppContex
     assert_eq!(std::fs::read_to_string(&backup).unwrap(), broken);
     assert_eq!(read_json(&path)["icons"], "solid");
     // Only the first change makes a copy, and its name stays on screen.
-    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+    let files = std::fs::read_dir(folder.path()).unwrap().count();
+    assert_eq!(files, 3, "the settings, their lock and one copy");
     assert_eq!(problems(cx, window), kept_in(&backup));
 
     // A second copy does not hide the first.
