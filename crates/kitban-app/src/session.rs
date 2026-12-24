@@ -60,7 +60,7 @@ pub struct Session {
     /// Why the settings could not be read or kept.
     settings_error: Option<SharedString>,
     /// The settings could not be read, so the file may hold what the user set
-    /// before. It needs a backup before the first save.
+    /// before. It needs a backup before each save until one works.
     back_up_settings: bool,
     today: Date,
     token: Option<Token>,
@@ -453,9 +453,10 @@ impl Session {
                 let problem = format!("the unreadable file could not be backed up: {error}");
                 io::Error::new(error.kind(), problem)
             })?;
-            self.back_up_settings = false;
         }
-        file.save(settings)
+        file.save(settings)?;
+        self.back_up_settings = false;
+        Ok(())
     }
 
     /// Runs a blocking GitHub call off the UI thread, with a fresh token. `done`

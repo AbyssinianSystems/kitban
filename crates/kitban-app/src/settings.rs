@@ -63,13 +63,30 @@ impl SettingsFile {
     }
 
     /// Copies the file to `settings.json.bad` beside it, or to `.bad2` and so on
-    /// when earlier copies are there. Does nothing if there is no file.
+    /// when other copies are there. Does nothing if there is no file, or if one
+    /// of those copies is the same.
     pub fn back_up(&self) -> io::Result<()> {
         let content = match fs::read(&self.0) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             content => content?,
         };
-        let (path, mut copy) = self.new_backup()?;
+        let mut number = 1;
+        let (path, mut copy) = loop {
+            let mut path = self.0.clone().into_os_string();
+            path.push(".bad");
+            if number > 1 {
+                path.push(number.to_string());
+            }
+            match fs::File::create_new(&path) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    if fs::read(&path).is_ok_and(|earlier| earlier == content) {
+                        return Ok(());
+                    }
+                    number += 1;
+                }
+                copy => break (path, copy?),
+            }
+        };
         let written = copy.write_all(&content).and_then(|()| copy.sync_all());
         if written.is_err() {
             // Half a copy is no use, and the original is still there.
@@ -77,22 +94,6 @@ impl SettingsFile {
             let _ = fs::remove_file(path);
         }
         written
-    }
-
-    /// Creates the first backup file whose name is free.
-    fn new_backup(&self) -> io::Result<(PathBuf, fs::File)> {
-        let mut number = 1;
-        loop {
-            let mut path = self.0.clone().into_os_string();
-            path.push(".bad");
-            if number > 1 {
-                path.push(number.to_string());
-            }
-            match fs::File::create_new(&path) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
-                file => return Ok((path.into(), file?)),
-            }
-        }
     }
 }
 
@@ -145,12 +146,14 @@ mod tests {
         let file = SettingsFile::new(&path);
         file.back_up().unwrap();
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
-        for content in ["first", "second"] {
+        for content in ["first", "second", "second"] {
             fs::write(&path, content).unwrap();
             file.back_up().unwrap();
         }
         let read = |name| fs::read_to_string(folder.path().join(name)).unwrap();
         assert_eq!(read("settings.json.bad"), "first");
         assert_eq!(read("settings.json.bad2"), "second");
+        let files = fs::read_dir(folder.path()).unwrap().count();
+        assert_eq!(files, 3, "the same content is copied once");
     }
 }

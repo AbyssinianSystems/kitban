@@ -298,6 +298,38 @@ fn changing_a_setting_keeps_a_copy_of_unreadable_settings(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn settings_mended_after_a_failed_save_are_copied_too(cx: &mut TestAppContext) {
+    let broken = r#"{"columns": {"Backlog": "Todo"}"#;
+    let mended = r#"{"columns": {"Backlog": "Todo"}}"#;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    std::fs::write(&path, broken).unwrap();
+    let files = with_settings(SettingsFile::new(&path));
+    let window = open_with(cx, &stand_in(vec![]), files);
+    click(cx, window, "sample");
+    click(cx, window, "show-settings");
+
+    // A folder where a save writes its draft makes the save fail.
+    let draft = folder.path().join("settings.json.new");
+    std::fs::create_dir(&draft).unwrap();
+    click(cx, window, "Color");
+    assert!(shows(cx, window, "problems"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+
+    std::fs::remove_dir(&draft).unwrap();
+    std::fs::write(&path, mended).unwrap();
+    click(cx, window, "Solid");
+    assert!(!shows(cx, window, "problems"));
+    for (name, content) in [
+        ("settings.json.bad", broken),
+        ("settings.json.bad2", mended),
+    ] {
+        let copy = std::fs::read_to_string(folder.path().join(name)).unwrap();
+        assert_eq!(copy, content);
+    }
+}
+
+#[gpui_kit::test]
 fn unreadable_settings_that_cannot_be_copied_are_not_replaced(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     // Names end at 255 characters, so this one has no room for ".bad". The draft
@@ -310,7 +342,14 @@ fn unreadable_settings_that_cannot_be_copied_are_not_replaced(cx: &mut TestAppCo
     click(cx, window, "show-settings");
     for icons in ["Color", "Solid"] {
         click(cx, window, icons);
-        assert!(shows(cx, window, "problems"));
+        let warning = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.find("problems").label().unwrap().to_owned()
+            })
+            .unwrap();
+        let reason = "were not saved: the unreadable file could not be backed up: ";
+        assert!(warning.contains(reason), "{warning}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ oops");
     }
 }
