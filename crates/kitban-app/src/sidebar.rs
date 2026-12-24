@@ -1,10 +1,10 @@
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, SharedString, div, px};
 
+use crate::assets::Glyph;
 use crate::shell::{Screen, Shell, ShellEvent, Source};
 use crate::theme;
 
@@ -21,7 +21,7 @@ impl Shell {
                 .toggled(self.screen() == screen)
                 .on_click(cx.listener(move |this, _, _, cx| this.open_screen(screen, cx)))
         };
-        let choose = nav_button("choose", IconName::Plus, "Choose projects", false, narrow)
+        let choose = nav_button("choose", Glyph::Choose, "Choose projects", false, narrow)
             .text_color(theme::TEXT_MUTED)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ShellEvent::ChooseProjects)));
 
@@ -40,15 +40,10 @@ impl Shell {
                 v_flex()
                     .flex_none()
                     .gap(px(2.))
-                    .child(screen(
-                        "show-board",
-                        IconName::SquareKanban,
-                        "Board",
-                        Screen::Board,
-                    ))
+                    .child(screen("show-board", Glyph::Board, "Board", Screen::Board))
                     .child(screen(
                         "show-timeline",
-                        IconName::ChartGantt,
+                        Glyph::Timeline,
                         "Timeline",
                         Screen::Timeline,
                     )),
@@ -71,7 +66,7 @@ impl Shell {
                     .when(!narrow, |this| this.children(self.hidden_items(cx)))
                     .child(screen(
                         "show-columns",
-                        IconName::SlidersHorizontal,
+                        Glyph::Columns,
                         "Status columns",
                         Screen::Columns,
                     )),
@@ -201,7 +196,7 @@ impl Shell {
 
 fn nav_button(
     id: &'static str,
-    icon: IconName,
+    icon: Glyph,
     label: &'static str,
     selected: bool,
     narrow: bool,
@@ -213,7 +208,7 @@ fn nav_button(
         .flex_none()
         .w_full()
         .h(px(36.))
-        .px(px(10.))
+        .px(px(8.))
         .font_medium()
         .when(selected, |this| {
             this.bg(theme::TEAL_TINT).text_color(theme::TEAL_BRIGHT)
@@ -223,7 +218,7 @@ fn nav_button(
             h_flex()
                 .w_full()
                 .gap(px(10.))
-                .child(Icon::new(icon).small())
+                .child(Icon::new(icon).size(px(20.)).flex_none())
                 .when(!narrow, |this| this.child(label)),
         )
 }
