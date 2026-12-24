@@ -1,0 +1,259 @@
+use crate::{ColumnKey, Workspace};
+
+/// The order the user gave the board's columns, by dragging them. Empty until
+/// then. It keeps the places of columns that no open project has.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ColumnOrder(Vec<ColumnKey>);
+
+impl ColumnOrder {
+    pub(crate) fn position(&self, column: &ColumnKey) -> Option<usize> {
+        self.0.iter().position(|known| known == column)
+    }
+
+    /// Takes over the columns only `earlier` has, each to come after the one it
+    /// followed there.
+    pub fn keep_places_of(&mut self, earlier: &Self) {
+        let mut next = 0;
+        for column in &earlier.0 {
+            let index = self.position(column).unwrap_or_else(|| {
+                self.0.insert(next, column.clone());
+                next
+            });
+            next = index + 1;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The columns' names as [`ColumnKey::name`] has them, to make the same
+    /// order from later.
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(ColumnKey::name)
+    }
+}
+
+impl<S: AsRef<str>> FromIterator<S> for ColumnOrder {
+    fn from_iter<I: IntoIterator<Item = S>>(names: I) -> Self {
+        let mut order = Self::default();
+        for name in names {
+            let column = ColumnKey::from_name(name.as_ref());
+            if order.position(&column).is_none() {
+                order.0.push(column);
+            }
+        }
+        order
+    }
+}
+
+/// Where to put a column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ColumnPlacement {
+    Before(ColumnKey),
+    After(ColumnKey),
+}
+
+impl Workspace {
+    /// Moves a column and says whether that changed the board. If not, the order
+    /// stays as it was.
+    pub fn move_column(&mut self, column: &ColumnKey, placement: &ColumnPlacement) -> bool {
+        let shown = |workspace: &Self| -> Vec<_> {
+            let board = workspace.board().into_iter();
+            board.map(|column| column.key).collect()
+        };
+        let before = shown(self);
+
+        // With the columns that are not on the board, so they keep their places.
+        let mut order = self.column_order.clone();
+        for (key, _) in self.all_columns() {
+            if order.position(&key).is_none() {
+                order.0.push(key);
+            }
+        }
+        order.0.retain(|other| other != column);
+        let index = match placement {
+            ColumnPlacement::Before(anchor) => order.position(anchor),
+            ColumnPlacement::After(anchor) => order.position(anchor).map(|index| index + 1),
+        };
+        let Some(index) = index else {
+            return false;
+        };
+        order.0.insert(index, column.clone());
+
+        let earlier = std::mem::replace(&mut self.column_order, order);
+        let moved = shown(self) != before;
+        if !moved {
+            self.column_order = earlier;
+        }
+        moved
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Facet, Item, ItemId, ItemKind, Project, ProjectId, Status, StatusId};
+
+    fn project(id: &str, statuses: &[&str]) -> Project {
+        Project {
+            id: ProjectId(id.into()),
+            title: id.into(),
+            statuses: statuses
+                .iter()
+                .map(|name| Status {
+                    id: StatusId(format!("{id}:{name}")),
+                    name: (*name).into(),
+                })
+                .collect(),
+            items: vec![],
+        }
+    }
+
+    fn workspace() -> Workspace {
+        Workspace {
+            projects: vec![
+                project("one", &["Todo", "Doing", "Done"]),
+                project("two", &["Backlog", "Done", "Ready"]),
+            ],
+            ..Workspace::default()
+        }
+    }
+
+    fn names(workspace: &Workspace) -> Vec<&str> {
+        workspace.board().iter().map(|column| column.name).collect()
+    }
+
+    fn key(name: &str) -> ColumnKey {
+        ColumnKey::from_name(name)
+    }
+
+    fn before(name: &str) -> ColumnPlacement {
+        ColumnPlacement::Before(key(name))
+    }
+
+    fn after(name: &str) -> ColumnPlacement {
+        ColumnPlacement::After(key(name))
+    }
+
+    #[test]
+    fn a_column_moves_before_or_after_another() {
+        let mut workspace = workspace();
+        assert_eq!(
+            names(&workspace),
+            ["Todo", "Doing", "Done", "Backlog", "Ready"]
+        );
+        assert!(workspace.move_column(&key("Backlog"), &before("Todo")));
+        assert!(workspace.move_column(&key("Done"), &after("Ready")));
+        assert_eq!(
+            names(&workspace),
+            ["Backlog", "Todo", "Doing", "Ready", "Done"]
+        );
+    }
+
+    #[test]
+    fn moves_that_change_nothing_leave_the_order_alone() {
+        let mut workspace = workspace();
+        workspace
+            .filter
+            .choose(Facet::Status, vec!["todo".into(), "done".into()]);
+        let original = workspace.clone();
+        for (column, placement) in [
+            ("Todo", before("Todo")),
+            ("Todo", after("Todo")),
+            // Only the hidden "Doing" is between them.
+            ("Todo", before("Done")),
+            ("Done", after("Todo")),
+            ("Todo", after("missing")),
+            ("missing", after("Todo")),
+        ] {
+            assert!(!workspace.move_column(&key(column), &placement));
+            assert_eq!(workspace, original);
+        }
+    }
+
+    #[test]
+    fn a_column_not_in_the_order_comes_after_the_ordered_ones() {
+        let mut workspace = workspace();
+        workspace.column_order = ["done", "todo"].into_iter().collect();
+        assert_eq!(
+            names(&workspace),
+            ["Done", "Todo", "Doing", "Backlog", "Ready"]
+        );
+    }
+
+    #[test]
+    fn a_filtered_out_column_keeps_its_place() {
+        let mut workspace = workspace();
+        workspace.move_column(&key("Ready"), &before("Doing"));
+        workspace
+            .filter
+            .choose(Facet::Status, vec!["todo".into(), "done".into()]);
+        assert!(workspace.move_column(&key("Done"), &before("Todo")));
+        assert_eq!(names(&workspace), ["Done", "Todo"]);
+        workspace.filter.choose(Facet::Status, vec![]);
+        assert_eq!(
+            names(&workspace),
+            ["Done", "Todo", "Ready", "Doing", "Backlog"]
+        );
+    }
+
+    #[test]
+    fn a_column_of_a_closed_project_keeps_its_place() {
+        let mut workspace = workspace();
+        workspace.move_column(&key("Backlog"), &before("Doing"));
+        let closed = workspace.projects.pop().unwrap();
+        assert!(workspace.move_column(&key("Done"), &before("Todo")));
+        assert_eq!(names(&workspace), ["Done", "Todo", "Doing"]);
+        workspace.projects.push(closed);
+        assert_eq!(
+            names(&workspace),
+            ["Done", "Todo", "Backlog", "Doing", "Ready"]
+        );
+    }
+
+    #[test]
+    fn the_column_without_a_status_moves_like_the_others() {
+        let mut workspace = workspace();
+        workspace.projects[0].items.push(Item {
+            id: ItemId("a".into()),
+            kind: ItemKind::Draft,
+            title: "a".into(),
+            reference: None,
+            status: None,
+            dates: None,
+            assignees: vec![],
+            labels: vec![],
+        });
+        assert!(workspace.move_column(&ColumnKey::NoStatus, &after("Todo")));
+        assert_eq!(names(&workspace)[..3], ["Todo", "No status", "Doing"]);
+    }
+
+    #[test]
+    fn an_order_made_from_its_own_names_is_the_same() {
+        let mut workspace = workspace();
+        workspace.move_column(&key("Done"), &before("Todo"));
+        let order = &workspace.column_order;
+        assert_eq!(order.iter().next(), Some(""), "the one for no status");
+        assert_eq!(&order.iter().collect::<ColumnOrder>(), order);
+        // A file edited by hand may have these.
+        let edited: ColumnOrder = [" Done", "todo", "done"].into_iter().collect();
+        assert_eq!(edited, ["done", "todo"].into_iter().collect());
+    }
+
+    #[test]
+    fn columns_only_an_earlier_order_has_stay_after_the_same_ones() {
+        let mut order: ColumnOrder = ["done", "todo", "doing"].into_iter().collect();
+        let earlier = [
+            "idea", "todo", "ready", "blocked", "doing", "done", "shipped",
+        ];
+        order.keep_places_of(&earlier.into_iter().collect());
+        let kept: Vec<_> = order.iter().collect();
+        assert_eq!(
+            kept,
+            [
+                "idea", "done", "shipped", "todo", "ready", "blocked", "doing"
+            ]
+        );
+    }
+}

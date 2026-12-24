@@ -3,7 +3,8 @@
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, Pixels, Point, TestAppContext, Window, WindowHandle, point, px, size,
+    AppContext as _, Entity, InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Point, TestAppContext, Window, WindowHandle, point, px, size,
 };
 use jiff::civil::{Date, date};
 use kitban_app::{BoardView, sample_workspace};
@@ -21,17 +22,17 @@ fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<BoardView>) {
     (window, view.expect("the window ran its builder"))
 }
 
-/// Drags `card` to a point inside `target`, given as fractions of its size.
+/// Drags `dragged` to a point inside `target`, given as fractions of its size.
 fn drag(
     cx: &mut TestAppContext,
     window: WindowHandle<Root>,
-    card: &'static str,
+    dragged: &'static str,
     target: &'static str,
     at: (f32, f32),
 ) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        let from = window.find(card).bounds().center();
+        let from = window.find(dragged).bounds().center();
         let to = inside(window, target, at);
         window.drag(from, to, cx);
     })
@@ -109,4 +110,89 @@ fn dropping_outside_every_column_changes_nothing(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| {
         assert_eq!(view.workspace(), &sample_workspace(TODAY))
     });
+}
+
+fn columns(cx: &TestAppContext, view: &Entity<BoardView>) -> Vec<String> {
+    view.read_with(cx, |view, _| {
+        let board = view.workspace().board().into_iter();
+        board.map(|column| column.name.to_string()).collect()
+    })
+}
+
+#[gpui_kit::test]
+fn dragging_a_header_moves_the_column_and_no_card(cx: &mut TestAppContext) {
+    let (window, view) = open(cx);
+    // Onto a card, which must leave the drop to its column.
+    drag(cx, window, "column-header-Done", "card-sign-in", (0.2, 0.5));
+    assert_eq!(
+        columns(cx, &view),
+        ["Done", "Todo", "In progress", "In review"]
+    );
+    // In the gap after the column.
+    drag(
+        cx,
+        window,
+        "column-header-Todo",
+        "column-In progress",
+        (1.01, 0.5),
+    );
+    assert_eq!(
+        columns(cx, &view),
+        ["Done", "In progress", "Todo", "In review"]
+    );
+    view.read_with(cx, |view, _| {
+        let projects = &view.workspace().projects;
+        assert_eq!(projects, &sample_workspace(TODAY).projects);
+    });
+
+    drag(cx, window, "card-drag", "column-In review", (0.5, 0.5));
+    assert_eq!(column(cx, &view, "In review"), ["drag"]);
+}
+
+#[gpui_kit::test]
+fn dropping_a_column_on_itself_or_outside_changes_nothing(cx: &mut TestAppContext) {
+    let (window, view) = open(cx);
+    drag(cx, window, "column-header-Todo", "column-Todo", (0.9, 0.5));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let from = window.find("column-header-Done").bounds().center();
+        window.drag(from, point(px(2.), px(4.)), cx);
+    })
+    .unwrap();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.workspace(), &sample_workspace(TODAY))
+    });
+}
+
+#[gpui_kit::test]
+fn the_landing_mark_is_in_the_gap_where_the_column_will_go(cx: &mut TestAppContext) {
+    let (window, _) = open(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let from = window.find("column-header-Todo").bounds().center();
+        let press = MouseDownEvent {
+            position: from,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(press.to_platform_input(), cx);
+        let done = window.find("column-Done").bounds();
+        for (at, gap) in [(0.2, done.left() - px(4.)), (0.8, done.right() + px(4.))] {
+            // The first move only starts the drag.
+            for _ in 0..2 {
+                let position = inside(window, "column-Done", (at, 0.5));
+                let moved = MouseMoveEvent {
+                    position,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                };
+                window.dispatch_event(moved.to_platform_input(), cx);
+                window.render_frame(cx);
+            }
+            let mark = window.find("column-landing-Done").bounds();
+            assert_eq!(mark.center().x, gap);
+        }
+    })
+    .unwrap();
 }

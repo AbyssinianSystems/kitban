@@ -3,7 +3,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use kitban_core::ColumnMap;
+use kitban_core::{ColumnMap, ColumnOrder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -15,6 +15,9 @@ use crate::icons::IconSet;
 pub struct Settings {
     /// Status name to column name.
     columns: BTreeMap<String, String>,
+    /// Column names, with an empty one for the column of items without a status.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    column_order: Vec<String>,
     icons: SavedIcons,
     /// Fields from a newer Kitban, kept so that saving does not drop them.
     #[serde(flatten)]
@@ -37,9 +40,10 @@ impl Default for SavedIcons {
 }
 
 impl Settings {
-    pub fn new(columns: &ColumnMap, icons: IconSet) -> Self {
+    pub fn new(columns: &ColumnMap, column_order: &ColumnOrder, icons: IconSet) -> Self {
         Self {
             columns: saved_columns(columns),
+            column_order: saved_order(column_order),
             icons: SavedIcons::Known(icons),
             unknown: Map::new(),
         }
@@ -47,6 +51,10 @@ impl Settings {
 
     pub fn columns(&self) -> ColumnMap {
         self.columns.clone().into_iter().collect()
+    }
+
+    pub fn column_order(&self) -> ColumnOrder {
+        self.column_order.iter().collect()
     }
 
     /// The icon set to show, which is the default for one this version does not
@@ -65,6 +73,13 @@ impl Settings {
                 columns.set(status, column);
                 self.columns = saved_columns(&columns);
             }
+            SettingChange::ColumnOrder(order) => {
+                // Another copy of Kitban may have placed columns this one has
+                // never seen.
+                let mut order = order.clone();
+                order.keep_places_of(&self.column_order());
+                self.column_order = saved_order(&order);
+            }
             SettingChange::Icons(icons) => self.icons = SavedIcons::Known(*icons),
         }
     }
@@ -77,10 +92,15 @@ fn saved_columns(columns: &ColumnMap) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn saved_order(order: &ColumnOrder) -> Vec<String> {
+    order.iter().map(String::from).collect()
+}
+
 /// One setting the user picked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingChange {
     Column { status: String, column: String },
+    ColumnOrder(ColumnOrder),
     Icons(IconSet),
 }
 
@@ -211,7 +231,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = SettingsFile::new(folder.path().join("settings.json"));
         for icons in IconSet::ALL {
-            let settings = Settings::new(&ColumnMap::default(), icons);
+            let settings = Settings::new(&ColumnMap::default(), &ColumnOrder::default(), icons);
             file.save(&settings).unwrap();
             assert_eq!(file.load().unwrap(), settings);
         }

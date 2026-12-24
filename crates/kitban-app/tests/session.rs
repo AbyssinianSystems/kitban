@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, SharedString, TestAppContext, WindowHandle, point, px, size,
+    AppContext as _, Entity, SharedString, TestAppContext, Window, WindowHandle, point, px, size,
 };
 use jiff::civil::date;
 use kitban_app::{Files, OpenProjects, ProjectsFile, Session, SettingsFile};
@@ -349,6 +349,97 @@ fn two_open_copies_keep_each_others_settings(cx: &mut TestAppContext) {
     assert_eq!(
         read_json(&path),
         json!({"columns": columns, "icons": "solid"})
+    );
+}
+
+/// Drags `header` to the left half of the column `before`.
+fn drag_column(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    header: &'static str,
+    before: &'static str,
+) {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let from = window.find(header).bounds().center();
+        let target = window.find(before).bounds();
+        window.drag(from, target.origin + point(px(10.), px(100.)), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// The sample's columns from left to right.
+fn sample_columns(cx: &mut TestAppContext, window: WindowHandle<Root>) -> Vec<&'static str> {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let mut columns = [
+            "column-Todo",
+            "column-In progress",
+            "column-In review",
+            "column-Done",
+        ];
+        columns.sort_by_key(|column| window.find(*column).bounds().left());
+        columns.map(|column| &column["column-".len()..]).to_vec()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn dragged_columns_stay_in_place_after_a_restart(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    // As saved before columns could be moved.
+    let written = json!({"columns": {"Backlog": "Todo"}, "icons": "solid"});
+    std::fs::write(&path, written.to_string()).unwrap();
+    let files = with_settings(SettingsFile::new(&path));
+    let server = stand_in(vec![]);
+
+    let window = open_with(cx, &server, files.clone());
+    click(cx, window, "sample");
+    assert!(!shows(cx, window, "problems"));
+    assert!(shows(cx, window, "glyph/solid/board.svg"));
+    assert_eq!(
+        sample_columns(cx, window),
+        ["Todo", "In progress", "In review", "Done"]
+    );
+    drag_column(cx, window, "column-header-Done", "column-Todo");
+    drag_column(cx, window, "column-header-In review", "column-In progress");
+    let order = ["Done", "Todo", "In review", "In progress"];
+    assert_eq!(sample_columns(cx, window), order);
+    let saved = json!({
+        "columns": {"Backlog": "Todo"},
+        "column_order": ["", "done", "todo", "in review", "in progress"],
+        "icons": "solid",
+    });
+    assert_eq!(read_json(&path), saved);
+
+    // Other settings leave the order alone.
+    click(cx, window, "show-settings");
+    click(cx, window, "Color");
+    send_in_review_to_in_progress(cx, window);
+    assert_eq!(read_json(&path)["column_order"], saved["column_order"]);
+
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let window = open_with(cx, &server, files);
+    click(cx, window, "sample");
+    assert_eq!(sample_columns(cx, window), order);
+}
+
+#[gpui_kit::test]
+fn moving_a_column_keeps_the_places_another_copy_saved(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    let files = with_settings(SettingsFile::new(&path));
+    let window = open_with(cx, &stand_in(vec![]), files);
+    click(cx, window, "sample");
+
+    let written = json!({"columns": {}, "column_order": ["todo", "ready", "done"], "icons": "cat"});
+    std::fs::write(&path, written.to_string()).unwrap();
+    drag_column(cx, window, "column-header-Done", "column-Todo");
+    assert_eq!(
+        read_json(&path)["column_order"],
+        json!(["", "done", "todo", "ready", "in progress", "in review"])
     );
 }
 
@@ -832,6 +923,28 @@ fn a_move_during_a_refresh_makes_it_load_again(cx: &mut TestAppContext) {
         assert_eq!(board(cx, window), ["Todo: b", "Done: c a"]);
     }
     assert_eq!(server.count(), 7);
+}
+
+#[gpui_kit::test]
+fn a_moved_column_stays_in_place_after_a_refresh(cx: &mut TestAppContext) {
+    let (server, window) = open_plan(cx, MAY_MOVE, vec![(200, "", before())]);
+    let done_is_first = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let left = |window: &mut Window, id: &'static str| window.find(id).bounds().left();
+            left(window, "column-Done") < left(window, "column-Todo")
+        })
+        .unwrap()
+    };
+    assert!(!done_is_first(cx));
+    drag_column(cx, window, "column-header-Done", "column-Todo");
+    assert!(done_is_first(cx));
+    assert_eq!(server.count(), 4, "GitHub is not told");
+
+    click(cx, window, "refresh");
+    assert_eq!(server.count(), 5);
+    assert!(done_is_first(cx));
+    assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
 }
 
 /// Starts Kitban with a kept project, `a` in Todo, and a sign-in that has to be

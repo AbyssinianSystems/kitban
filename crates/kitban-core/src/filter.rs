@@ -104,13 +104,6 @@ fn kind_name(kind: ItemKind) -> &'static str {
     }
 }
 
-fn column_key(key: &ColumnKey) -> &str {
-    match key {
-        ColumnKey::NoStatus => "",
-        ColumnKey::Status(name) => name,
-    }
-}
-
 impl Workspace {
     pub(crate) fn matches(&self, card: &Card) -> bool {
         let filter = &self.filter;
@@ -125,7 +118,7 @@ impl Workspace {
             }
         };
         let keys = |facet| match facet {
-            Facet::Status => vec![column_key(&ColumnKey::of(card, &self.columns)).into()],
+            Facet::Status => vec![ColumnKey::of(card, &self.columns).name().into()],
             Facet::Assignee => one_or_none(&card.item.assignees),
             Facet::Label => one_or_none(&card.item.labels),
             Facet::Kind => vec![kind_name(card.item.kind).into()],
@@ -139,7 +132,7 @@ impl Workspace {
     }
 
     pub(crate) fn shows_column(&self, key: &ColumnKey) -> bool {
-        self.filter.allows(Facet::Status, &[column_key(key)])
+        self.filter.allows(Facet::Status, &[key.name()])
     }
 
     /// The values that occur in the open projects, whatever the filter hides.
@@ -161,7 +154,7 @@ impl Workspace {
             Facet::Status => self
                 .all_columns()
                 .iter()
-                .map(|(key, name)| FacetOption::new(column_key(key), *name))
+                .map(|(key, name)| FacetOption::new(key.name(), *name))
                 .collect(),
             Facet::Assignee => named(
                 "No assignee",
