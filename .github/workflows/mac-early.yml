@@ -1,0 +1,23 @@
+name: Early macOS check
+
+# Pull requests do not run on macOS, so a break there would first show in the
+# release build. This runs once, when a release branch is cut, while there is
+# still time to fix it. It is a warning: nothing requires it or waits for it.
+
+on:
+  push:
+    branches: ['release/[0-9]*']
+  # To try a fix for what it found: run it on that branch.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    uses: ./.github/workflows/build.yml
+    with:
+      sha: ${{ github.sha }}
+      tag: early
+      systems: '["macos-latest"]'

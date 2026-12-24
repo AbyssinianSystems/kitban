@@ -33,47 +33,60 @@ Pull request titles follow [Conventional Commits](https://www.conventionalcommit
 
 ## Releasing
 
-Only the maintainer starts a release. It takes two runs of the **Release** workflow (`.github/workflows/release.yml`), always started on `main`. The first builds and tests one commit and stops. The second merges it, tags it and drafts the release from the files that were tested. Nothing is built twice. Merging into `main` by itself publishes nothing.
+Only the maintainer starts a release, cuts a release branch and approves. One run of the **Release** workflow (`.github/workflows/release.yml`) builds and tests one commit of a release branch, waits for the approval, then tags that commit and publishes the files that were tested. Nothing is built twice. `main` is the next version and takes no part: it can be ahead, in conflict or red while a release goes out.
 
-1. Work collects on `release/X.Y`, cut from `main`.
-2. **Look first.** Run the workflow with the branch `release/X.Y` and the mode `dry-run`, or `version-only` for only the version and the notes. Both warn if the branch is behind `main` or the version does not fit. A dry run also builds and tests on every platform. `publish` accepts its run ID too: it makes its checks, asks for no approval and publishes nothing.
-3. **Build it.** Run it with the mode `release`. It works out the version from the pull request titles and stops if it does not belong to `release/X.Y`. It puts the version commit, which updates `Cargo.toml` and `Cargo.lock`, on `release/vX.Y.Z` and opens a draft pull request into `main`, titled `chore(release): X.Y.Z`. The pull request lists `Closes #N` for each issue that a pull request in the release names with "Part of #N". Correct that list by hand if it is wrong. The release notes are in the run's summary and later in the draft release.
-4. It runs CI's steps on that commit on Windows, Linux and macOS, then builds and packs the app on each. When all of it has passed, it posts the three `check (...)` results on the commit, which is why CI leaves them out on this pull request. The run's summary has its run ID. The files wait for up to 90 days.
-5. **Publish it.** Run the workflow again with the mode `publish` and that ID in *run_id*. It checks that every job of the first run ran and passed, that the run was started on `main`, and that the pull request still points at the tested commit. Then it waits: open the run, choose **Review deployments**, tick `release` and approve. It marks the pull request ready, merges it with a merge commit, tags the tested commit and puts the first run's files in a draft release.
-6. The maintainer starts the app from each archive by hand, because a runner cannot open its window, and then publishes the draft.
+1. **Cut the branch,** `release/X.Y` from `main`. The app is then built once on macOS as a warning (`mac-early.yml`).
+2. **Finish the version there.** Fixes for it are pull requests into `release/X.Y`, squash merged. Each one [merges up](#merging-up) into `main` by itself.
+3. **Look first,** if you like: the mode `version-only` prints the version and the notes. `dry-run` does the whole run, with the approval and the release app's token, but tags and publishes nothing. It also accepts `main` as the branch, and uses the next patch number if there is nothing to release.
+4. **Release it.** Actions, **Release**, Run workflow. Leave "Use workflow from" on `main`, put `release/X.Y` in *branch* and choose the mode `release`. CI has to have passed on the branch's last commit.
+5. **When the run waits,** every file is built and tested. Its page has the notes, the issues that the pull requests name, the work that is not from the maintainer's account and the changes to how releases are built. Download the archives under *Artifacts* and start the app from each one, because a runner cannot open its window.
+6. **Approve it:** **Review deployments**, tick `release`, approve. It is tagged and published at once, with no draft to publish afterwards. Rejecting it ends the run with nothing changed. Another release waits as long as this one does.
+7. **Delete `release/X.Y`** once its tag is in `main` and nothing else targets it.
+
+| Job | What it does |
+| --- | --- |
+| `plan` | semantic-release reads the pull request titles since the last tag. It stops if the version does not belong to `release/X.Y` |
+| `cut` | Commits the version (`Cargo.toml` and `Cargo.lock`) on top of the branch's last commit and pushes it as `refs/cut/<run id>`, which is not a branch |
+| `build`, `build-mac` | `build.yml` tests that commit, then builds and packs the app: Windows and Linux first, macOS when they pass. Formatting and clippy are left to CI |
+| `ready` | Checks the files and lists their checksums |
+| `approve` | Waits for the reviewer of the `release` environment |
+| `publish` | The release app tags the tested commit and publishes the release |
+| `cleanup` | Deletes `refs/cut/<run id>`. After a failure it stays, because a re-run needs it |
 
 Each archive holds the `kitban` program, the license and the licenses of the fonts built into it: `x86_64-pc-windows-msvc.zip`, `x86_64-unknown-linux-gnu.tar.gz` and `aarch64-apple-darwin.tar.gz`. `scripts/package.sh` builds the one for your machine.
 
-A patch reuses the `release/X.Y` name, cut again from `main` after the old branch is deleted. It takes fixes only.
+Nobody edits versions or tags by hand. To leave 0.x, remove the `breaking` rule from `.releaserc.json` and merge a breaking change.
 
-Nobody edits versions or tags by hand. To leave 0.x, remove the `breaking` rule from `.releaserc.json` and merge a breaking change. Before the first release the workflow counts versions from 0.0.0 by itself.
+### Patches
 
-Never squash or rebase the release pull request, never merge it by hand, and never push to `release/vX.Y.Z`. A new commit there is one nobody tested, and the second run stops without a tag.
+Only the latest release gets patches. 0.2.1 comes from `release/0.2`, made again **from the tag** `v0.2.0`, not from `main`. Delete the old branch first: the version commit is only on the tag, so the workflow refuses the old branch. A patch takes fixes only, because a feature raises the minor version.
 
-### Merging main into the release branch
+This works while `release/0.3` is open too. The patch then merges up into `release/0.3` first and from there into `main`, and 0.3 cannot be released before it has it.
 
-Do this after a fix went straight to `main`. The release app pushes a merge commit to the branch, because a squash merged pull request would leave the branch behind `main`.
+### Merging up
 
-1. Run the workflow with the branch `release/X.Y` and the mode `merge-main`. The push starts CI on the branch. Mode `release` does this by itself when the branch is behind.
-2. If it stops on a conflict, nothing was pushed. Make a branch from the release branch, merge `main` into it, resolve the conflict and open a pull request into the release branch. Leave auto-merge off, and hold other merges into the branch until step 3 is done.
-3. When every check on it is green, run `merge-main` again with its number in *pull_request*. The app pushes that pull request's own commit, and GitHub marks it merged.
+`merge-up.yml` runs after CI on a release branch and after every release. If the branch or the last tag has something `main` lacks, the release app puts it on `merge-up/X.Y` and opens a pull request into `main` that merges itself, with a merge commit, when it is green. A release never waits for it. The next one does: the workflow refuses a branch that does not contain the last tag.
+
+If it conflicts, is red or cannot merge itself, an issue labeled `merge-up` says what is wrong, and closes after the merge. To fix it, merge the target (`main`, or the next release branch) into `merge-up/X.Y`, resolve and push there. Never merge `main` into `release/X.Y`, never squash a merge up, and never cherry-pick.
+
+The pull request repeats the `Closes #N` lines of the fixes it brings. GitHub does not act on them when the release app merges (0.1.0 left nine issues open), so the workflow closes those issues itself.
 
 ### When something fails
 
-- A job in the first run got no runner: re-run the failed jobs of the same run. The commit and the run ID stay the same.
-- The code is broken on a platform: nothing was merged or tagged. Fix it on `release/X.Y` and run `release` again. It replaces the old pull request.
-- `verify` refuses: it names each job that did not pass, or says what moved. Nothing was changed.
-- The second run failed after the merge: re-run its failed jobs. Do not run `release` again, which refuses a version that is merged and has no tag.
+- A job got no runner: re-run the failed jobs of the same run. The commit stays the same.
+- The code is broken on a platform: nothing was tagged. Fix it on `release/X.Y` and run `release` again.
+- The version does not match the branch: a branch for a new minor needs at least one `feat`, and a patch branch can have none.
+- `publish` failed halfway: re-run its failed jobs. It finishes what is missing.
 
 ### What may run with a token
 
-The version is worked out by semantic-release, which reads `.releaserc.json` from the release branch, and a config file can load code. That step is a job of its own, `plan`, which can only read. The jobs that hold a token that can write (`sync`, `cut`, `merge`, `publish`) run only the scripts on `main` and install nothing. Keep it that way when you change the workflow. Its tests check it.
+The version is worked out by semantic-release, which reads `.releaserc.json` from the release branch, and a config file can load code. That step is a job of its own, `plan`, which can only read. The jobs that hold a token that can write run only the scripts on `main` and install nothing. Keep it that way when you change the workflow. Its tests check it.
 
-The release app must trust exactly this: the repository `AbyssinianSystems/kitban`, the workflow `.github/workflows/release.yml`, the branch `main` and the event `workflow_dispatch`. With a wider policy, any workflow on any branch could get a token that pushes past the rules of the release branch.
+No workflow may use `pull_request_target`.
 
 ### Approval
 
-The second run refuses to go on until the GitHub environment `release` has a required reviewer, cannot be skipped by administrators and is limited to `main`. GitHub creates a missing environment with none of that.
+The run refuses to go on until the GitHub environment `release` has a required reviewer, cannot be skipped by administrators and is limited to `main`. GitHub creates a missing environment with none of that.
 
 1. Repository settings, Environments, New environment, named `release`.
 2. Tick **Required reviewers** and add the maintainer. Leave **Prevent self-review** off: the maintainer starts the run too.
@@ -86,15 +99,25 @@ It stops this workflow only. Someone who can change the workflow on `main`, or w
 
 ### Release app
 
-[Kitban Release](https://github.com/organizations/AbyssinianSystems/settings/apps/kitban-release) is a private GitHub App owned by AbyssinianSystems and installed on this repository only. It is the only bypass on the `release/X.Y` branches, so that it can merge `main` into them. `main` has no bypass.
+[Kitban Release](https://github.com/organizations/AbyssinianSystems/settings/apps/kitban-release) is a private GitHub App owned by AbyssinianSystems. It passes the locks on `main`, the release branches and the version tags. It does not pass the checks.
 
 - Repository permissions: Contents, Pull requests and Workflows, read and write. Webhook off.
-- It has no private key. A workload federation policy trusts one workflow: `.github/workflows/release.yml` on `main`, started by `workflow_dispatch`. Don't generate a key.
-- Its Client ID is in the Actions variable `RELEASE_APP_CLIENT_ID`. Its app ID, 6372144, is the bypass in `.github/rulesets/release.json`.
+- It has no private key. It trusts exactly two workflows of `AbyssinianSystems/kitban`, both on the branch `main`: `.github/workflows/release.yml` for the event `workflow_dispatch`, and `.github/workflows/merge-up.yml` for the event `workflow_run`. With a wider policy, any workflow on any branch could get its token. Don't generate a key.
+- Its Client ID is in the Actions variable `RELEASE_APP_CLIENT_ID`. Its app ID, 6372144, is the bypass in the two `lock-` rulesets.
 
 ### Rulesets
 
-The rulesets are saved in `.github/rulesets`. An administrator applies them:
+The rulesets are saved in `.github/rulesets`:
+
+| File | What it does | Who passes it |
+| --- | --- | --- |
+| `main.json`, `release.json` | Pull requests only, with the required checks, squashed or as a merge commit | Nobody |
+| `no-force-push.json` | No force-push, except on Dependabot's branches | Nobody |
+| `version-tags.json` | Nobody moves or deletes a `v*` tag | Nobody |
+| `lock-branches.json` | Only the maintainer and the release app change `main` and `release/X.Y` | The organization's owner and the release app |
+| `lock-version-tags.json` | Only the release app creates a `v*` tag | The release app |
+
+An administrator applies them:
 
 ```sh
 repo=repos/AbyssinianSystems/kitban
@@ -103,7 +126,7 @@ gh api -X PATCH $repo -F allow_auto_merge=true \
   -f squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=BLANK
 
 # A new ruleset
-gh api $repo/rulesets --input .github/rulesets/main.json
+gh api $repo/rulesets --input .github/rulesets/lock-branches.json
 
 # A change to one that exists. Find its id with: gh api $repo/rulesets
 gh api -X PUT $repo/rulesets/ID --input .github/rulesets/main.json

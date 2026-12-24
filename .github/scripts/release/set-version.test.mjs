@@ -30,11 +30,6 @@ test("sets the workspace version and our crates in the lock file, and no depende
   assert.match(lock, /name = "other"\nversion = "0\.1\.0"/);
 });
 
-test("writes nothing when the version is already set", (t) => {
-  const root = files(t);
-  assert.deepEqual(setVersion(root, "0.1.0"), []);
-});
-
 test("this repository's own files are in the shape it expects", () => {
   const root = new URL("../../../", import.meta.url);
   const version = readFileSync(new URL("Cargo.toml", root), "utf8").match(/^\[workspace\.package\]\nversion = "([^"]+)"/m)[1];

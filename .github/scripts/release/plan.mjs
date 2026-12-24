@@ -1,5 +1,5 @@
-// Works out the next version of a release branch, its notes and the issues it
-// closes, and writes them down for cut.mjs. It changes nothing.
+// Works out the next version of a release branch and its notes, and writes them
+// down for cut.mjs. It changes nothing.
 //
 //   node .github/scripts/release/plan.mjs <checkout> <branch> <mode> <folder to write to>
 //
@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import semanticRelease from "semantic-release";
-import { baseline, belongs, issues, lastTag, nextPatch, ownCommits, problems, pullRequests } from "./cut-steps.mjs";
+import { belongs, issues, lastTag, nextPatch, ownCommits, problems, pullRequests } from "./cut-steps.mjs";
 
 const [root, branch, mode, folder] = process.argv.slice(2);
 const { env } = process;
@@ -28,13 +28,12 @@ const summary = (text) => {
 };
 const strict = mode === "release";
 
-const found = problems(git, branch);
+const found = problems(git, root, branch);
 for (const problem of found) console.log(`::${strict ? "error" : "warning"}::${problem}`);
-if (found.length && (strict || !/^release\/\d+\.\d+$/.test(branch))) process.exit(1);
+if (found.length && strict) process.exit(1);
 
 const base = git("rev-parse", "HEAD");
 const since = lastTag(git);
-if (baseline(git)) summary("No release yet, so versions are counted from 0.0.0.");
 
 // semantic-release wants to be allowed to push, also for a dry run. It gets a
 // copy of the branch on this machine, so this job needs no token that can write.
@@ -59,7 +58,7 @@ let notes = result ? result.nextRelease.notes : "";
 if (!version) {
   summary("Nothing to release: no `feat`, `fix`, `perf`, `revert` or breaking change since the last release.");
   if (mode !== "dry-run") process.exit(strict ? 1 : 0);
-  version = nextPatch(lastTag(git).slice(1));
+  version = nextPatch(since.slice(1));
   notes = "";
   summary(`The dry run goes on as ${version}.`);
 }
@@ -70,12 +69,12 @@ if (!belongs(version, branch)) {
   if (strict) process.exit(1);
 }
 
-// One line for each issue, from the "Part of #N" of the pull requests in this release.
+// To compare with the milestone. They close when the work reaches main, not here.
 const subjects = [...ownCommits(git, since)].map((sha) => git("log", "-1", "--format=%s", sha));
-const closes = issues(pullRequests(subjects).map((number) => api(`pulls/${number}`).body));
-summary(closes.length ? closes.map((n) => `Closes #${n}`).join("\n") : "No pull request in this release names an issue.");
+const named = issues(pullRequests(subjects).map((number) => api(`pulls/${number}`).body));
+summary(named.length ? `Issues named by its pull requests: ${named.map((n) => `#${n}`).join(", ")}` : "No pull request in this release names an issue.");
 
 mkdirSync(folder, { recursive: true });
-writeFileSync(join(folder, "plan.json"), `${JSON.stringify({ version, base, closes })}\n`);
+writeFileSync(join(folder, "plan.json"), `${JSON.stringify({ version, base })}\n`);
 writeFileSync(join(folder, "notes.md"), `${notes.trim()}\n`);
 if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `version=${version}\n`);

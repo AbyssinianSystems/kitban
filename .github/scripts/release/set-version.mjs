@@ -7,10 +7,9 @@ export function currentVersion(root) {
   return readFileSync(join(root, "Cargo.toml"), "utf8").match(/^version = "([^"]+)"/m)[1];
 }
 
-/** Sets the version and returns the files it wrote. None when it is already set. */
+/** Sets the version and returns the files it wrote. */
 export function setVersion(root, next) {
   const old = currentVersion(root);
-  if (old === next) return [];
   const line = `version = "${old}"`;
   const edit = (file, change) => {
     const path = join(root, file);
