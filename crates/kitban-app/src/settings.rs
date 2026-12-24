@@ -1,13 +1,18 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::time::{Duration, Instant};
+use std::{fs, io, thread};
 
 use kitban_core::{ColumnMap, ColumnOrder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::icons::IconSet;
+
+/// How long a save waits for another copy of Kitban to finish its own. That
+/// takes far less, unless the other copy hangs, and the window waits too.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// What the user has set, as kept on disk.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -210,7 +215,7 @@ impl SettingsFile {
 
     /// Makes `change`, and those in `unsaved` that no newer choice replaced, to
     /// the settings in the file as they are now, which another copy of Kitban
-    /// may have saved. If the file is missing or unreadable, they are made to
+    /// may have saved. Other copies wait until this is done. If the file is missing or unreadable, they are made to
     /// `held` instead, after a backup of an unreadable one. Returns where that
     /// backup is, if the file was replaced. After an error, `unsaved` has
     /// `change` too.
@@ -220,6 +225,7 @@ impl SettingsFile {
         unsaved: &mut UnsavedChanges,
         held: Settings,
     ) -> io::Result<Option<PathBuf>> {
+        let lock = lock(&self.0, LOCK_WAIT);
         let saved = self.read();
         if let Ok(Some(saved)) = &saved {
             unsaved.see(saved, &held);
@@ -227,6 +233,7 @@ impl SettingsFile {
         // The user picked this one just now, so it is the newest.
         unsaved.forget_given_up(&change);
         unsaved.changes.push(change);
+        let _lock = lock?;
         let (mut settings, backup) = match saved {
             Ok(saved) => (saved.unwrap_or_else(|| held.clone()), None),
             Err(_) => {
@@ -258,7 +265,7 @@ impl SettingsFile {
     }
 
     fn save(&self, settings: &Settings) -> io::Result<()> {
-        replace(&self.0, &serde_json::to_vec_pretty(settings)?)
+        replace_locked(&self.0, &serde_json::to_vec_pretty(settings)?)
     }
 
     /// Copies the file to `settings.json.bad` beside it, or to `.bad2` and so on
@@ -301,19 +308,60 @@ impl SettingsFile {
     }
 }
 
-/// Writes a file beside the old one and swaps it in, so a crash or a power cut
-/// cannot leave half a file.
+/// Replaces a file, after any other copy of Kitban that is doing so. A crash or
+/// a power cut cannot leave half a file.
 pub(crate) fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
+    let _lock = lock(path, LOCK_WAIT)?;
+    replace_locked(path, content)
+}
+
+/// Keeps other copies of Kitban from saving the file at `path` until the result
+/// is dropped. The lock is on an empty file beside it, which stays there, because
+/// a save swaps the file itself for another. `None` means that the file system
+/// has no locks, where saving without one is better than not saving.
+fn lock(path: &Path, wait: Duration) -> io::Result<Option<fs::File>> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
+    let file = fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path.with_extension("json.lock"))?;
+    let give_up = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(fs::TryLockError::Error(error)) if error.kind() == io::ErrorKind::Unsupported => {
+                return Ok(None);
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() >= give_up => {
+                let problem = "another copy of Kitban is still saving";
+                return Err(io::Error::new(io::ErrorKind::TimedOut, problem));
+            }
+            Err(fs::TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+/// Writes a file beside the old one and swaps it in. The caller holds the lock.
+fn replace_locked(path: &Path, content: &[u8]) -> io::Result<()> {
     let draft = path.with_extension("json.new");
-    let mut file = fs::File::create(&draft)?;
+    // One may be left from a crash. It may also be a link, and writing through
+    // that would change another file.
+    match fs::remove_file(&draft) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        removed => removed?,
+    }
+    write_to_disk(fs::File::create_new(&draft)?, content)?;
+    fs::rename(draft, path)
+}
+
+fn write_to_disk(mut file: fs::File, content: &[u8]) -> io::Result<()> {
     file.write_all(content)?;
     // Some file systems can keep the rename but lose content not yet on disk.
-    file.sync_all()?;
-    drop(file);
-    fs::rename(draft, path)
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -562,15 +610,105 @@ mod tests {
         assert!(fs::symlink_metadata(link).unwrap().is_symlink());
     }
 
+    #[test]
+    fn changes_saved_by_several_copies_at_once_are_all_kept() {
+        const COPIES: usize = 8;
+        const CHANGES: usize = 10;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("kitban/settings.json");
+        let status = |copy, number| format!("status {copy}-{number}");
+        let start = std::sync::Barrier::new(COPIES);
+        std::thread::scope(|scope| {
+            for copy in 0..COPIES {
+                let (file, start) = (SettingsFile::new(&path), &start);
+                scope.spawn(move || {
+                    let mut unsaved = UnsavedChanges::default();
+                    start.wait();
+                    for number in 0..CHANGES {
+                        let change = SettingChange::Column {
+                            status: status(copy, number),
+                            column: "Todo".into(),
+                        };
+                        let backup = file.change(change, &mut unsaved, Settings::default());
+                        assert_eq!(backup.unwrap(), None);
+                        // Reading never finds half a file.
+                        file.load().unwrap();
+                    }
+                });
+            }
+        });
+        let columns = SettingsFile::new(&path).load().unwrap().columns();
+        for copy in 0..COPIES {
+            for number in 0..CHANGES {
+                let status = status(copy, number);
+                assert_eq!(columns.column(&status), "Todo", "{status}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_does_not_write_through_a_link_at_the_drafts_name() {
+        let unreadable = r#"{"columns": {"Backlog": "Todo"}"#;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        fs::write(&path, unreadable).unwrap();
+        let draft = folder.path().join("settings.json.new");
+        std::os::unix::fs::symlink("settings.json.bad", draft).unwrap();
+        let file = SettingsFile::new(&path);
+        let change = SettingChange::Icons(IconSet::Color);
+        let backup = file
+            .change(change, &mut UnsavedChanges::default(), Settings::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(backup, folder.path().join("settings.json.bad"));
+        assert_eq!(fs::read_to_string(backup).unwrap(), unreadable);
+        assert!(fs::symlink_metadata(&path).unwrap().is_file());
+        assert_eq!(file.load().unwrap().icons(), IconSet::Color);
+    }
+
+    #[test]
+    fn a_change_that_could_not_lock_the_file_is_saved_with_the_next() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = SettingsFile::new(folder.path().join("settings.json"));
+        let mut unsaved = UnsavedChanges::default();
+        // A folder with the name of the lock cannot be locked.
+        let blocker = folder.path().join("settings.json.lock");
+        fs::create_dir(&blocker).unwrap();
+        let icons = SettingChange::Icons(IconSet::Color);
+        assert!(
+            file.change(icons, &mut unsaved, Settings::default())
+                .is_err()
+        );
+        fs::remove_dir(&blocker).unwrap();
+        let column = SettingChange::Column {
+            status: "Ready".into(),
+            column: "Todo".into(),
+        };
+        file.change(column, &mut unsaved, Settings::default())
+            .unwrap();
+        let settings = file.load().unwrap();
+        assert_eq!(settings.icons(), IconSet::Color);
+        assert_eq!(settings.columns().column("Ready"), "Todo");
+    }
+
+    #[test]
+    fn a_lock_that_is_never_released_is_not_waited_for_forever() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        let held = lock(&path, Duration::ZERO).unwrap();
+        assert!(held.is_some());
+        let error = lock(&path, Duration::from_millis(20)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        drop(held);
+        assert!(lock(&path, Duration::ZERO).unwrap().is_some());
+    }
+
     /// `/dev/null` takes the content but refuses to flush it.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_failed_flush_is_reported_and_keeps_the_old_file() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("settings.json");
-        fs::write(&path, "old").unwrap();
-        std::os::unix::fs::symlink("/dev/null", folder.path().join("settings.json.new")).unwrap();
-        assert!(replace(&path, b"new").is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+    fn a_failed_flush_is_reported() {
+        let null = fs::File::options().write(true).open("/dev/null").unwrap();
+        assert!(write_to_disk(null, b"new").is_err());
     }
 }

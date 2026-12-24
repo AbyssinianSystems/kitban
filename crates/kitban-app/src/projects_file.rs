@@ -50,3 +50,37 @@ impl ProjectsFile {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn copies_that_save_at_once_do_not_mix_their_projects() {
+        const COPIES: usize = 4;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("kitban/projects.json");
+        // Of different lengths, so that a mix is not valid JSON.
+        let kept: Vec<OpenProjects> = (1..=COPIES)
+            .map(|copy| {
+                let project = json!({"id": "P", "title": "x".repeat(copy * 50_000), "owner": "o"});
+                serde_json::from_value(json!({"chosen": [project], "loaded": []})).unwrap()
+            })
+            .collect();
+        let start = std::sync::Barrier::new(COPIES);
+        std::thread::scope(|scope| {
+            for projects in &kept {
+                let (file, start, kept) = (ProjectsFile::new(&path), &start, &kept);
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..10 {
+                        file.save(projects).unwrap();
+                        assert!(kept.contains(&file.load()));
+                    }
+                });
+            }
+        });
+    }
+}
