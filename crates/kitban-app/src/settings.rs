@@ -5,6 +5,7 @@ use std::{fs, io};
 
 use kitban_core::ColumnMap;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::icons::IconSet;
 
@@ -14,20 +15,47 @@ use crate::icons::IconSet;
 pub struct Settings {
     /// Status name to column name.
     columns: BTreeMap<String, String>,
-    pub icons: IconSet,
+    icons: SavedIcons,
+    /// Fields from a newer Kitban, kept so that saving does not drop them.
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
+}
+
+/// The icon set as the file names it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+enum SavedIcons {
+    Known(IconSet),
+    /// One from a newer Kitban, kept until the user picks another.
+    Unknown(String),
+}
+
+impl Default for SavedIcons {
+    fn default() -> Self {
+        Self::Known(IconSet::default())
+    }
 }
 
 impl Settings {
     pub fn new(columns: &ColumnMap, icons: IconSet) -> Self {
-        let columns = columns
-            .iter()
-            .map(|(status, column)| (status.into(), column.into()))
-            .collect();
-        Self { columns, icons }
+        Self {
+            columns: saved_columns(columns),
+            icons: SavedIcons::Known(icons),
+            unknown: Map::new(),
+        }
     }
 
     pub fn columns(&self) -> ColumnMap {
         self.columns.clone().into_iter().collect()
+    }
+
+    /// The icon set to show, which is the default for one this version does not
+    /// know.
+    pub fn icons(&self) -> IconSet {
+        match self.icons {
+            SavedIcons::Known(icons) => icons,
+            SavedIcons::Unknown(_) => IconSet::default(),
+        }
     }
 
     fn apply(&mut self, change: &SettingChange) {
@@ -35,11 +63,18 @@ impl Settings {
             SettingChange::Column { status, column } => {
                 let mut columns = self.columns();
                 columns.set(status, column);
-                *self = Self::new(&columns, self.icons);
+                self.columns = saved_columns(&columns);
             }
-            SettingChange::Icons(icons) => self.icons = *icons,
+            SettingChange::Icons(icons) => self.icons = SavedIcons::Known(*icons),
         }
     }
+}
+
+fn saved_columns(columns: &ColumnMap) -> BTreeMap<String, String> {
+    columns
+        .iter()
+        .map(|(status, column)| (status.into(), column.into()))
+        .collect()
 }
 
 /// One setting the user picked.
@@ -164,10 +199,11 @@ mod tests {
     #[test]
     fn a_file_without_a_known_icon_set_gives_cats_and_keeps_its_columns() {
         let before_icons = load(r#"{"columns": {"Backlog": "Todo"}}"#);
-        assert_eq!(before_icons.icons, IconSet::Cat);
+        assert_eq!(before_icons.icons(), IconSet::Cat);
         assert!(!before_icons.columns.is_empty());
         let from_later = load(r#"{"columns": {"Backlog": "Todo"}, "icons": "neon"}"#);
-        assert_eq!(from_later, before_icons);
+        assert_eq!(from_later.icons(), IconSet::Cat);
+        assert_eq!(from_later.columns, before_icons.columns);
     }
 
     #[test]
