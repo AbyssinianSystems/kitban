@@ -29,6 +29,24 @@ impl Settings {
     pub fn columns(&self) -> ColumnMap {
         self.columns.clone().into_iter().collect()
     }
+
+    fn apply(&mut self, change: &SettingChange) {
+        match change {
+            SettingChange::Column { status, column } => {
+                let mut columns = self.columns();
+                columns.set(status, column);
+                *self = Self::new(&columns, self.icons);
+            }
+            SettingChange::Icons(icons) => self.icons = *icons,
+        }
+    }
+}
+
+/// One setting the user picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingChange {
+    Column { status: String, column: String },
+    Icons(IconSet),
 }
 
 /// The settings file on this computer.
@@ -49,23 +67,47 @@ impl SettingsFile {
 
     /// Reads the settings, which are the defaults before the first save.
     pub fn load(&self) -> io::Result<Settings> {
-        let text = match fs::read(&self.0) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Settings::default());
-            }
-            text => text?,
-        };
-        Ok(serde_json::from_slice(&text)?)
+        Ok(self.read()?.unwrap_or_default())
     }
 
-    pub fn save(&self, settings: &Settings) -> io::Result<()> {
+    /// Reads the settings, or `None` if there is no file.
+    fn read(&self) -> io::Result<Option<Settings>> {
+        let text = match fs::read(&self.0) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            text => text?,
+        };
+        Ok(Some(serde_json::from_slice(&text)?))
+    }
+
+    /// Makes `changes` to the settings in the file as they are now, which
+    /// another copy of Kitban may have saved. If the file is missing or
+    /// unreadable, they are made to `held` instead, after a backup of an
+    /// unreadable one.
+    pub fn change(&self, changes: &[SettingChange], held: Settings) -> io::Result<()> {
+        let mut settings = match self.read() {
+            Ok(saved) => saved.unwrap_or(held),
+            Err(_) => {
+                self.back_up().map_err(|error| {
+                    let problem = format!("the unreadable file could not be backed up: {error}");
+                    io::Error::new(error.kind(), problem)
+                })?;
+                held
+            }
+        };
+        for change in changes {
+            settings.apply(change);
+        }
+        self.save(&settings)
+    }
+
+    fn save(&self, settings: &Settings) -> io::Result<()> {
         replace(&self.0, &serde_json::to_vec_pretty(settings)?)
     }
 
     /// Copies the file to `settings.json.bad` beside it, or to `.bad2` and so on
     /// when other copies are there. Does nothing if there is no file, or if one
     /// of those copies is the same.
-    pub fn back_up(&self) -> io::Result<()> {
+    fn back_up(&self) -> io::Result<()> {
         let content = match fs::read(&self.0) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             content => content?,

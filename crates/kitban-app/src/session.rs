@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::io;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -23,7 +22,7 @@ use crate::controls::{main_button, other_button, warning_box};
 use crate::icons::IconSet;
 use crate::projects_file::{OpenProjects, ProjectsFile};
 use crate::sample::sample_workspace;
-use crate::settings::{Settings, SettingsFile};
+use crate::settings::{SettingChange, Settings, SettingsFile};
 use crate::shell::{Progress, Shell, ShellEvent, Source};
 use crate::theme;
 use crate::title_bar::{lockup, title_bar};
@@ -59,9 +58,8 @@ pub struct Session {
     columns: ColumnMap,
     /// Why the settings could not be read or kept.
     settings_error: Option<SharedString>,
-    /// The settings could not be read, so the file may hold what the user set
-    /// before. It needs a backup before each save until one works.
-    back_up_settings: bool,
+    /// What the user set since the last save that worked.
+    unsaved_settings: Vec<SettingChange>,
     today: Date,
     token: Option<Token>,
     stage: Stage,
@@ -98,7 +96,6 @@ impl Session {
                 (Settings::default(), Some(problem.into()))
             }
         };
-        let back_up_settings = settings_error.is_some();
         settings.icons.apply(cx);
         let chosen = files
             .projects
@@ -109,7 +106,7 @@ impl Session {
             files,
             columns: settings.columns(),
             settings_error,
-            back_up_settings,
+            unsaved_settings: vec![],
             today,
             token: None,
             stage: Stage::Working("Checking your sign-in"),
@@ -425,38 +422,37 @@ impl Session {
             ShellEvent::ChooseProjects => this.list_projects(cx),
             ShellEvent::Refresh => this.open_projects(cx),
             ShellEvent::ShowPrivateItems => this.sign_in(Access::PrivateItems, cx),
-            ShellEvent::SettingsChanged => this.keep_settings(&shell, cx),
+            ShellEvent::SettingsChanged(change) => {
+                this.keep_settings(change.clone(), &shell, cx);
+            }
         })
         .detach();
         shell
     }
 
     /// Takes over what the user changed in `shell` and saves it.
-    fn keep_settings(&mut self, shell: &Entity<Shell>, cx: &mut Context<Self>) {
+    fn keep_settings(
+        &mut self,
+        change: SettingChange,
+        shell: &Entity<Shell>,
+        cx: &mut Context<Self>,
+    ) {
         self.columns = shell.read(cx).workspace(cx).columns.clone();
-        let settings = Settings::new(&self.columns, IconSet::current(cx));
-        self.settings_error = self
-            .save_settings(&settings)
+        let Some(file) = &self.files.settings else {
+            return;
+        };
+        self.unsaved_settings.push(change);
+        let held = Settings::new(&self.columns, IconSet::current(cx));
+        let saved = file.change(&self.unsaved_settings, held);
+        if saved.is_ok() {
+            self.unsaved_settings.clear();
+        }
+        self.settings_error = saved
             .err()
             .map(|error| format!("Your settings were not saved: {error}").into());
         shell.update(cx, |shell, cx| {
             shell.set_settings_error(self.settings_error.clone(), cx);
         });
-    }
-
-    fn save_settings(&mut self, settings: &Settings) -> io::Result<()> {
-        let Some(file) = &self.files.settings else {
-            return Ok(());
-        };
-        if self.back_up_settings {
-            file.back_up().map_err(|error| {
-                let problem = format!("the unreadable file could not be backed up: {error}");
-                io::Error::new(error.kind(), problem)
-            })?;
-        }
-        file.save(settings)?;
-        self.back_up_settings = false;
-        Ok(())
     }
 
     /// Runs a blocking GitHub call off the UI thread, with a fresh token. `done`

@@ -3,6 +3,7 @@
 #[path = "../../kitban-github/tests/stand_in/mod.rs"]
 mod stand_in;
 
+use std::path::Path;
 use std::time::Duration;
 
 use gpui_kit::base::Root;
@@ -184,6 +185,22 @@ fn a_project_that_fails_does_not_hold_back_the_others(cx: &mut TestAppContext) {
     assert!(shows(cx, window, "problems"));
 }
 
+/// Picks a column on the settings screen of the sample data.
+fn send_in_review_to_in_progress(cx: &mut TestAppContext, window: WindowHandle<Root>) {
+    click(cx, window, "column-for-In review");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // Todo, In progress, In review, Done.
+        window.within("popup-menu").click(1usize, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
 #[gpui_kit::test]
 fn a_status_sent_to_another_column_stays_there_after_a_restart(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
@@ -194,14 +211,7 @@ fn a_status_sent_to_another_column_stays_there_after_a_restart(cx: &mut TestAppC
     click(cx, window, "sample");
     assert!(shows(cx, window, "column-In review"));
     click(cx, window, "show-settings");
-    click(cx, window, "column-for-In review");
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        // Todo, In progress, In review, Done.
-        window.within("popup-menu").click(1usize, cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
+    send_in_review_to_in_progress(cx, window);
     click(cx, window, "show-board");
     assert!(!shows(cx, window, "column-In review"));
 
@@ -256,6 +266,89 @@ fn picked_icons_show_at_once_and_after_a_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn changing_a_setting_keeps_what_was_saved_since_launch(cx: &mut TestAppContext) {
+    let written = r#"{"columns": {"Backlog": "Todo"}, "icons": "solid"}"#;
+    for at_launch in [None, Some(r#"{"columns": {}}"#)] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        if let Some(text) = at_launch {
+            std::fs::write(&path, text).unwrap();
+        }
+        let files = with_settings(SettingsFile::new(&path));
+        let window = open_with(cx, &stand_in(vec![]), files);
+        click(cx, window, "sample");
+        click(cx, window, "show-settings");
+
+        std::fs::write(&path, written).unwrap();
+        click(cx, window, "Color");
+        let columns = json!({"Backlog": "Todo"});
+        assert_eq!(
+            read_json(&path),
+            json!({"columns": columns, "icons": "color"})
+        );
+
+        // A column leaves the icons and the other columns alone.
+        // Picking the column already on screen counts as a choice too.
+        for _ in 0..2 {
+            std::fs::write(&path, written).unwrap();
+            send_in_review_to_in_progress(cx, window);
+            let columns = json!({"backlog": "Todo", "in review": "In progress"});
+            assert_eq!(
+                read_json(&path),
+                json!({"columns": columns, "icons": "solid"})
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn two_open_copies_keep_each_others_settings(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    let files = with_settings(SettingsFile::new(&path));
+    let server = stand_in(vec![]);
+    let first = open_with(cx, &server, files.clone());
+    let second = open_with(cx, &server, files);
+    for window in [first, second] {
+        click(cx, window, "sample");
+        click(cx, window, "show-settings");
+    }
+    send_in_review_to_in_progress(cx, second);
+    click(cx, first, "Solid");
+    let columns = json!({"in review": "In progress"});
+    assert_eq!(
+        read_json(&path),
+        json!({"columns": columns, "icons": "solid"})
+    );
+}
+
+#[gpui_kit::test]
+fn settings_lost_while_open_are_saved_again(cx: &mut TestAppContext) {
+    // The last is JSON, but not settings.
+    for now in [None, Some("{ oops"), Some("null")] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        std::fs::write(&path, r#"{"columns": {"Backlog": "Todo"}}"#).unwrap();
+        let files = with_settings(SettingsFile::new(&path));
+        let window = open_with(cx, &stand_in(vec![]), files);
+        click(cx, window, "sample");
+        click(cx, window, "show-settings");
+        match now {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        click(cx, window, "Color");
+        let columns = json!({"backlog": "Todo"});
+        assert_eq!(
+            read_json(&path),
+            json!({"columns": columns, "icons": "color"})
+        );
+        let backup = std::fs::read_to_string(folder.path().join("settings.json.bad")).ok();
+        assert_eq!(backup.as_deref(), now);
+    }
+}
+
+#[gpui_kit::test]
 fn unreadable_settings_are_reported_and_left_alone(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("settings.json");
@@ -273,32 +366,26 @@ fn unreadable_settings_are_reported_and_left_alone(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn changing_a_setting_keeps_a_copy_of_unreadable_settings(cx: &mut TestAppContext) {
     let broken = r#"{"columns": {"Backlog": "Todo"}"#;
-    let mended = r#"{"columns": {"Backlog": "Todo"}}"#;
-    // The file may become readable while Kitban runs on the defaults.
-    for at_change in [broken, mended] {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("settings.json");
-        std::fs::write(&path, broken).unwrap();
-        let files = with_settings(SettingsFile::new(&path));
-        let window = open_with(cx, &stand_in(vec![]), files);
-        click(cx, window, "sample");
-        std::fs::write(&path, at_change).unwrap();
-        click(cx, window, "show-settings");
-        click(cx, window, "Color");
-        click(cx, window, "Solid");
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    std::fs::write(&path, broken).unwrap();
+    let files = with_settings(SettingsFile::new(&path));
+    let window = open_with(cx, &stand_in(vec![]), files);
+    click(cx, window, "sample");
+    click(cx, window, "show-settings");
+    click(cx, window, "Color");
+    click(cx, window, "Solid");
 
-        let backup = folder.path().join("settings.json.bad");
-        assert_eq!(std::fs::read_to_string(backup).unwrap(), at_change);
-        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["icons"], "solid");
-        assert!(!shows(cx, window, "problems"));
-        // Only the first change makes a copy.
-        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
-    }
+    let backup = folder.path().join("settings.json.bad");
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), broken);
+    assert_eq!(read_json(&path)["icons"], "solid");
+    assert!(!shows(cx, window, "problems"));
+    // Only the first change makes a copy.
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
 }
 
 #[gpui_kit::test]
-fn settings_mended_after_a_failed_save_are_copied_too(cx: &mut TestAppContext) {
+fn settings_mended_after_a_failed_save_are_kept(cx: &mut TestAppContext) {
     let broken = r#"{"columns": {"Backlog": "Todo"}"#;
     let mended = r#"{"columns": {"Backlog": "Todo"}}"#;
     let folder = tempfile::tempdir().unwrap();
@@ -315,18 +402,19 @@ fn settings_mended_after_a_failed_save_are_copied_too(cx: &mut TestAppContext) {
     click(cx, window, "Color");
     assert!(shows(cx, window, "problems"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    let backup = folder.path().join("settings.json.bad");
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), broken);
 
     std::fs::remove_dir(&draft).unwrap();
     std::fs::write(&path, mended).unwrap();
-    click(cx, window, "Solid");
+    send_in_review_to_in_progress(cx, window);
     assert!(!shows(cx, window, "problems"));
-    for (name, content) in [
-        ("settings.json.bad", broken),
-        ("settings.json.bad2", mended),
-    ] {
-        let copy = std::fs::read_to_string(folder.path().join(name)).unwrap();
-        assert_eq!(copy, content);
-    }
+    // With the icons that could not be saved before.
+    let columns = json!({"backlog": "Todo", "in review": "In progress"});
+    assert_eq!(
+        read_json(&path),
+        json!({"columns": columns, "icons": "color"})
+    );
 }
 
 #[gpui_kit::test]
