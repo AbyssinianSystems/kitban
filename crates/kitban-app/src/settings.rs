@@ -83,6 +83,17 @@ impl Settings {
             SettingChange::Icons(icons) => self.icons = SavedIcons::Known(*icons),
         }
     }
+
+    /// Whether the setting that `change` is about is the same in `other`.
+    fn agrees_with(&self, other: &Self, change: &SettingChange) -> bool {
+        match change {
+            SettingChange::Column { status, .. } => {
+                self.columns().column(status) == other.columns().column(status)
+            }
+            SettingChange::ColumnOrder(_) => self.column_order() == other.column_order(),
+            SettingChange::Icons(_) => self.icons == other.icons,
+        }
+    }
 }
 
 fn saved_columns(columns: &ColumnMap) -> BTreeMap<String, String> {
@@ -102,6 +113,33 @@ pub enum SettingChange {
     Column { status: String, column: String },
     ColumnOrder(ColumnOrder),
     Icons(IconSet),
+}
+
+/// Changes to make again with the next one, because saving them failed.
+#[derive(Debug, Default)]
+pub struct UnsavedChanges {
+    changes: Vec<SettingChange>,
+    /// The settings file as last read or saved, to notice what another copy of
+    /// Kitban saves after a change failed.
+    seen: Settings,
+}
+
+impl UnsavedChanges {
+    /// None yet, with the settings as read at launch.
+    pub fn new(seen: Settings) -> Self {
+        Self {
+            changes: vec![],
+            seen,
+        }
+    }
+
+    /// Takes note of what the file has now, and gives up the changes to settings
+    /// that are different since the last look.
+    fn see(&mut self, saved: &Settings) {
+        self.changes
+            .retain(|change| saved.agrees_with(&self.seen, change));
+        self.seen = saved.clone();
+    }
 }
 
 /// The settings file on this computer.
@@ -134,12 +172,25 @@ impl SettingsFile {
         Ok(Some(serde_json::from_slice(&text)?))
     }
 
-    /// Makes `changes` to the settings in the file as they are now, which
-    /// another copy of Kitban may have saved. If the file is missing or
-    /// unreadable, they are made to `held` instead, after a backup of an
-    /// unreadable one. Returns where that backup is, if the file was replaced.
-    pub fn change(&self, changes: &[SettingChange], held: Settings) -> io::Result<Option<PathBuf>> {
-        let (mut settings, backup) = match self.read() {
+    /// Makes `change`, and those in `unsaved` that no newer choice replaced, to
+    /// the settings in the file as they are now, which another copy of Kitban
+    /// may have saved. If the file is missing or unreadable, they are made to
+    /// `held` instead, after a backup of an unreadable one. Returns where that
+    /// backup is, if the file was replaced. After an error, `unsaved` has
+    /// `change` too.
+    pub fn change(
+        &self,
+        change: SettingChange,
+        unsaved: &mut UnsavedChanges,
+        held: Settings,
+    ) -> io::Result<Option<PathBuf>> {
+        let saved = self.read();
+        if let Ok(Some(saved)) = &saved {
+            unsaved.see(saved);
+        }
+        // The user picked this one just now, so it is the newest.
+        unsaved.changes.push(change);
+        let (mut settings, backup) = match saved {
             Ok(saved) => (saved.unwrap_or(held), None),
             Err(_) => {
                 let backup = self.back_up().map_err(|error| {
@@ -149,11 +200,14 @@ impl SettingsFile {
                 (held, backup)
             }
         };
-        for change in changes {
+        for change in &unsaved.changes {
             settings.apply(change);
         }
         match (self.save(&settings), backup) {
-            (Ok(()), backup) => Ok(backup),
+            (Ok(()), backup) => {
+                *unsaved = UnsavedChanges::new(settings);
+                Ok(backup)
+            }
             (Err(error), None) => Err(error),
             (Err(error), Some(backup)) => {
                 let problem = format!(
@@ -256,6 +310,101 @@ mod tests {
         }
     }
 
+    /// Fails to save `change` over each of `during`, in turn, then saves an
+    /// unrelated column over `after`. Returns the settings that leaves.
+    fn retry(change: SettingChange, at_launch: &str, during: &[&str], after: &str) -> Settings {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        let file = SettingsFile::new(&path);
+        let mut unsaved = UnsavedChanges::new(load(at_launch));
+        let unrelated = |status: &str| SettingChange::Column {
+            status: status.into(),
+            column: "Elsewhere".into(),
+        };
+
+        // A folder where a save writes its draft makes the save fail.
+        let draft = folder.path().join("settings.json.new");
+        fs::create_dir(&draft).unwrap();
+        let mut next = change;
+        for text in during {
+            fs::write(&path, text).unwrap();
+            let failed = file.change(next, &mut unsaved, Settings::default());
+            assert!(failed.is_err());
+            next = unrelated("first");
+        }
+        fs::remove_dir(&draft).unwrap();
+
+        fs::write(&path, after).unwrap();
+        file.change(unrelated("last"), &mut unsaved, Settings::default())
+            .unwrap();
+        assert!(unsaved.changes.is_empty());
+        let settings = file.load().unwrap();
+        assert_eq!(settings.columns().column("last"), "Elsewhere");
+        assert_eq!(unsaved.seen, settings);
+        settings
+    }
+
+    #[test]
+    fn a_retry_leaves_a_newer_column_alone() {
+        let change = SettingChange::Column {
+            status: "Ready".into(),
+            column: "Todo".into(),
+        };
+        let before = r#"{"columns": {"Ready": "Doing"}}"#;
+        for (after, column) in [
+            (r#"{"columns": {"Ready": "Done"}}"#, "Done"),
+            // Back in a column of its own.
+            (r#"{"columns": {}}"#, "Ready"),
+            // The same choice, as Kitban writes it, with one for another status.
+            (r#"{"columns": {"ready": "Doing", "idea": "Done"}}"#, "Todo"),
+        ] {
+            let settings = retry(change.clone(), before, &[before], after);
+            assert_eq!(settings.columns().column("Ready"), column, "{after}");
+        }
+    }
+
+    #[test]
+    fn a_retry_leaves_a_newer_column_order_alone() {
+        let change = SettingChange::ColumnOrder(["done", "todo"].into_iter().collect());
+        let before = r#"{"column_order": ["todo", "done"]}"#;
+        let newer = r#"{"column_order": ["todo", "ready", "done"]}"#;
+        let settings = retry(change.clone(), before, &[before], newer);
+        assert_eq!(settings.column_order, ["todo", "ready", "done"]);
+        let settings = retry(change, before, &[before], before);
+        assert_eq!(settings.column_order, ["done", "todo"]);
+    }
+
+    #[test]
+    fn a_newer_choice_seen_during_failures_ends_the_retry() {
+        let change = SettingChange::Icons(IconSet::Color);
+        let cat = r#"{"icons": "cat"}"#;
+        let solid = r#"{"icons": "solid"}"#;
+        // The other copy went back to cats, which is still its newer choice.
+        let settings = retry(change.clone(), cat, &[cat, solid], cat);
+        assert_eq!(settings.icons(), IconSet::Cat);
+        let settings = retry(change, cat, &[cat, cat], cat);
+        assert_eq!(settings.icons(), IconSet::Color);
+    }
+
+    #[test]
+    fn a_change_is_newer_than_what_was_saved_before_it() {
+        let change = SettingChange::Icons(IconSet::Color);
+        let cat = r#"{"icons": "cat"}"#;
+        let solid = r#"{"icons": "solid"}"#;
+        let settings = retry(change, cat, &[solid], solid);
+        assert_eq!(settings.icons(), IconSet::Color);
+    }
+
+    #[test]
+    fn a_retry_after_unreadable_settings_compares_with_those_last_read() {
+        let change = SettingChange::Icons(IconSet::Color);
+        let solid = r#"{"icons": "solid"}"#;
+        let settings = retry(change.clone(), solid, &["{ oops"], solid);
+        assert_eq!(settings.icons(), IconSet::Color);
+        let settings = retry(change, solid, &["{ oops"], r#"{"icons": "cat"}"#);
+        assert_eq!(settings.icons(), IconSet::Cat);
+    }
+
     #[test]
     fn a_backup_never_replaces_an_earlier_one() {
         let folder = tempfile::tempdir().unwrap();
@@ -289,7 +438,10 @@ mod tests {
         std::os::unix::fs::symlink("settings.json", &link).unwrap();
         let file = SettingsFile::new(&path);
         let change = SettingChange::Icons(IconSet::Color);
-        let backup = file.change(&[change], Settings::default()).unwrap();
+        let mut unsaved = UnsavedChanges::default();
+        let backup = file
+            .change(change, &mut unsaved, Settings::default())
+            .unwrap();
         let copy = folder.path().join("settings.json.bad2");
         assert_eq!(backup.as_ref(), Some(&copy));
         assert_eq!(fs::read_to_string(copy).unwrap(), unreadable);
