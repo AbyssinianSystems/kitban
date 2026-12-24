@@ -4,7 +4,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, Pixels, SharedString, TestSupportExt as _, Window, div, px,
+    App, Context, Entity, EventEmitter, Pixels, Role, SharedString, TestSupportExt as _, Window,
+    div, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use kitban_core::{Filter, Workspace};
@@ -270,6 +271,8 @@ impl Shell {
         (!problems.is_empty()).then(|| {
             warning_box()
                 .id("problems")
+                .role(Role::Alert)
+                .aria_label(problems.join("\n"))
                 .test_support()
                 .flex_none()
                 .mx_5()

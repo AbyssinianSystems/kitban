@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::io;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -58,6 +59,9 @@ pub struct Session {
     columns: ColumnMap,
     /// Why the settings could not be read or kept.
     settings_error: Option<SharedString>,
+    /// The settings could not be read, so the file may hold what the user set
+    /// before. It needs a backup before each save until one works.
+    back_up_settings: bool,
     today: Date,
     token: Option<Token>,
     stage: Stage,
@@ -94,6 +98,7 @@ impl Session {
                 (Settings::default(), Some(problem.into()))
             }
         };
+        let back_up_settings = settings_error.is_some();
         settings.icons.apply(cx);
         let chosen = files
             .projects
@@ -104,6 +109,7 @@ impl Session {
             files,
             columns: settings.columns(),
             settings_error,
+            back_up_settings,
             today,
             token: None,
             stage: Stage::Working("Checking your sign-in"),
@@ -429,17 +435,28 @@ impl Session {
     fn keep_settings(&mut self, shell: &Entity<Shell>, cx: &mut Context<Self>) {
         self.columns = shell.read(cx).workspace(cx).columns.clone();
         let settings = Settings::new(&self.columns, IconSet::current(cx));
-        let saved = self
-            .files
-            .settings
-            .as_ref()
-            .map_or(Ok(()), |file| file.save(&settings));
-        self.settings_error = saved
+        self.settings_error = self
+            .save_settings(&settings)
             .err()
             .map(|error| format!("Your settings were not saved: {error}").into());
         shell.update(cx, |shell, cx| {
             shell.set_settings_error(self.settings_error.clone(), cx);
         });
+    }
+
+    fn save_settings(&mut self, settings: &Settings) -> io::Result<()> {
+        let Some(file) = &self.files.settings else {
+            return Ok(());
+        };
+        if self.back_up_settings {
+            file.back_up().map_err(|error| {
+                let problem = format!("the unreadable file could not be backed up: {error}");
+                io::Error::new(error.kind(), problem)
+            })?;
+        }
+        file.save(settings)?;
+        self.back_up_settings = false;
+        Ok(())
     }
 
     /// Runs a blocking GitHub call off the UI thread, with a fresh token. `done`
