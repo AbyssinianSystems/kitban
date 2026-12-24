@@ -304,6 +304,34 @@ fn changing_a_setting_keeps_what_was_saved_since_launch(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn changing_a_setting_keeps_what_a_newer_kitban_saved(cx: &mut TestAppContext) {
+    let filters = json!({"mine": true, "labels": ["bug", null], "limit": 2.5});
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    let written = json!({"columns": {"Backlog": "Todo"}, "icons": "neon", "filters": filters});
+    std::fs::write(&path, written.to_string()).unwrap();
+    let files = with_settings(SettingsFile::new(&path));
+    let window = open_with(cx, &stand_in(vec![]), files);
+    click(cx, window, "sample");
+    assert!(!shows(cx, window, "problems"));
+    assert!(shows(cx, window, "glyph/cat/board.svg"));
+    click(cx, window, "show-settings");
+
+    // The icon set stays too until another one is picked.
+    send_in_review_to_in_progress(cx, window);
+    let columns = json!({"backlog": "Todo", "in review": "In progress"});
+    assert_eq!(
+        read_json(&path),
+        json!({"columns": columns, "icons": "neon", "filters": filters})
+    );
+    click(cx, window, "Color");
+    assert_eq!(
+        read_json(&path),
+        json!({"columns": columns, "icons": "color", "filters": filters})
+    );
+}
+
+#[gpui_kit::test]
 fn two_open_copies_keep_each_others_settings(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("settings.json");

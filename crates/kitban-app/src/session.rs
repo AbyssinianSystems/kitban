@@ -133,7 +133,7 @@ impl Session {
                 (Settings::default(), Some(problem.into()))
             }
         };
-        settings.icons.apply(cx);
+        settings.icons().apply(cx);
         let chosen = files
             .projects
             .as_ref()

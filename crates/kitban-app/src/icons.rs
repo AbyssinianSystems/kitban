@@ -18,10 +18,7 @@ use crate::theme;
 pub enum IconSet {
     Solid,
     Color,
-    /// Also what a set this version does not know turns into, so that the rest
-    /// of the settings still load.
     #[default]
-    #[serde(other)]
     Cat,
 }
 
