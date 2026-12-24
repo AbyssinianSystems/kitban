@@ -18,6 +18,14 @@ pub enum Phase {
     Done,
 }
 
+/// The colors of a timeline bar.
+pub struct BarLook {
+    pub fill: Rgba,
+    pub edge: Rgba,
+    /// What is written inside.
+    pub text: Rgba,
+}
+
 impl Phase {
     /// Any name without a known word counts as ready to start.
     pub fn of(status: &str) -> Self {
@@ -61,16 +69,17 @@ impl Phase {
             .map_or(Self::Ready, |(phase, _)| *phase)
     }
 
-    /// The fill and edge of a timeline bar.
-    pub fn bar(self) -> (Rgba, Rgba) {
-        const FAINT_EDGE: u32 = 0x52525b;
-        match self {
-            Self::Waiting => (gpui_kit::rgba(0), gpui_kit::rgb(FAINT_EDGE)),
-            Self::Ready => (theme::LINE, gpui_kit::rgb(FAINT_EDGE)),
-            Self::Started => (theme::TEAL, theme::TEAL),
-            Self::Review => (gpui_kit::rgb(0x17564f), theme::TEAL),
-            Self::Done => (theme::ELEVATED, theme::LINE),
-        }
+    /// How a timeline bar looks. The fill or the edge stands out from the page by
+    /// at least 3:1.
+    pub fn bar(self) -> BarLook {
+        let (fill, edge, text) = match self {
+            Self::Waiting => (gpui_kit::rgba(0), theme::TEXT_MUTED, theme::TEXT_SOFT),
+            Self::Ready => (theme::LINE_STRONG, theme::TEXT_MUTED, theme::TEXT),
+            Self::Started => (theme::TEAL, theme::TEAL_BRIGHT, theme::BACKGROUND),
+            Self::Review => (gpui_kit::rgb(0x17564f), theme::TEAL, theme::TEXT),
+            Self::Done => (theme::ELEVATED, theme::FAINT, theme::TEXT_MUTED),
+        };
+        BarLook { fill, edge, text }
     }
 
     /// The color of a card's title.
@@ -200,6 +209,40 @@ mod tests {
             ("✅ DONE", Phase::Done),
         ] {
             assert_eq!(Phase::of(name), phase, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_bar_stands_out_from_the_page_and_its_text_from_the_bar() {
+        fn luminance(color: Rgba) -> f32 {
+            let linear = |part: f32| match part {
+                part if part <= 0.04045 => part / 12.92,
+                part => ((part + 0.055) / 1.055).powf(2.4),
+            };
+            0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+        }
+        fn contrast(one: Rgba, other: Rgba) -> f32 {
+            let (one, other) = (luminance(one) + 0.05, luminance(other) + 0.05);
+            one.max(other) / one.min(other)
+        }
+        for phase in [
+            Phase::Waiting,
+            Phase::Ready,
+            Phase::Started,
+            Phase::Review,
+            Phase::Done,
+        ] {
+            let look = phase.bar();
+            // An empty bar shows the page through it.
+            let fill = if look.fill.a == 0. {
+                theme::BACKGROUND
+            } else {
+                look.fill
+            };
+            let outline = contrast(look.edge, theme::BACKGROUND);
+            assert!(outline >= 3., "{phase:?} edge: {outline}");
+            let text = contrast(look.text, fill);
+            assert!(text >= 4.5, "{phase:?} text: {text}");
         }
     }
 
