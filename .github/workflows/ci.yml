@@ -2,22 +2,29 @@ name: CI
 
 on:
   push:
-    branches: [main, 'release/**']
+    # The release workflow's own release/vX.Y.Z branches are left out.
+    branches: [main, 'release/[0-9]*']
   pull_request:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Only a newer push to the same pull request cancels a run. Every merge into a
+  # release branch keeps its own result, so a break can be traced to one commit.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04, macos-latest]
+        # macOS runs only on pull requests into main, where the ruleset requires it.
+        os: >-
+          ${{ fromJSON(github.base_ref == 'main'
+          && '["windows-latest", "ubuntu-24.04", "macos-latest"]'
+          || '["windows-latest", "ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
