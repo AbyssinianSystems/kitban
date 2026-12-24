@@ -27,7 +27,19 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # aws-lc-sys's build script records short (8.3) paths under the cargo
+      # registry. Which one a crate gets depends on the order crates were
+      # unpacked in, so a restored cache points at a missing file and the crate
+      # is built again. Without short names it records the long ones. This has
+      # to run before anything is restored or unpacked.
+      - name: Stable paths for cached build scripts
+        if: runner.os == 'Windows'
+        run: fsutil behavior set disable8dot3 1
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          # Leaves behind the Windows cache saved with short names. Empty
+          # elsewhere, which keeps the key as it was.
+          key: ${{ runner.os == 'Windows' && 'no8dot3' || '' }}
       - name: Install Linux libraries
         if: runner.os == 'Linux'
         run: >
