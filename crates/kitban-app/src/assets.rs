@@ -3,54 +3,64 @@
 use std::borrow::Cow;
 use std::sync::{Arc, LazyLock};
 
-use gpui_kit::assets::icon_assets;
+use gpui_kit::assets::IconNamed;
 use gpui_kit::prelude::*;
 use gpui_kit::{AssetSource, Image, ImageFormat, Img, Pixels, Result, SharedString, img, px};
 
-icon_assets!(
-    Icons,
-    [
-        ChartGantt,
-        CircleDot,
-        GitPullRequest,
-        SlidersHorizontal,
-        SquareKanban,
-    ]
+macro_rules! glyphs {
+    ($($name:ident = $file:literal),* $(,)?) => {
+        /// The icons drawn for Kitban, from `assets/glyph`.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Glyph {
+            $($name),*
+        }
+
+        impl IconNamed for Glyph {
+            fn path(self) -> SharedString {
+                match self {
+                    $(Self::$name => concat!("glyph/", $file).into()),*
+                }
+            }
+        }
+
+        impl Glyph {
+            #[cfg(test)]
+            const ALL: &[Self] = &[$(Self::$name),*];
+
+            fn load(path: &str) -> Option<&'static [u8]> {
+                match path {
+                    $(concat!("glyph/", $file) => {
+                        Some(include_bytes!(concat!("../../../assets/glyph/", $file)))
+                    })*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+glyphs!(
+    Waiting = "waiting.svg",
+    Ready = "ready.svg",
+    Started = "started.svg",
+    Review = "review.svg",
+    Done = "done.svg",
+    Board = "board.svg",
+    Timeline = "timeline.svg",
+    Choose = "choose.svg",
+    Columns = "columns.svg",
+    Issue = "issue.svg",
+    PullRequest = "pull-request.svg",
+    Draft = "draft.svg",
 );
 
-const GLYPHS: [(&str, &[u8]); 5] = [
-    (
-        "glyph/waiting.svg",
-        include_bytes!("../../../assets/glyph/waiting.svg"),
-    ),
-    (
-        "glyph/ready.svg",
-        include_bytes!("../../../assets/glyph/ready.svg"),
-    ),
-    (
-        "glyph/started.svg",
-        include_bytes!("../../../assets/glyph/started.svg"),
-    ),
-    (
-        "glyph/review.svg",
-        include_bytes!("../../../assets/glyph/review.svg"),
-    ),
-    (
-        "glyph/done.svg",
-        include_bytes!("../../../assets/glyph/done.svg"),
-    ),
-];
-
-/// The library's own icons, and those only Kitban uses.
+/// The library's own icons, and those drawn for Kitban.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, glyph)) = GLYPHS.iter().find(|(name, _)| *name == path) {
-            return Ok(Some(Cow::Borrowed(glyph)));
-        }
-        match Icons.load(path)? {
-            Some(icon) => Ok(Some(icon)),
+        match Glyph::load(path) {
+            Some(glyph) => Ok(Some(Cow::Borrowed(glyph))),
             None => gpui_kit::assets::Assets.load(path),
         }
     }
@@ -98,4 +108,24 @@ pub fn sleeping_cat() -> Img {
         )
     });
     img(CAT.clone()).flex_none().size(px(88.))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use gpui_kit::SvgRenderer;
+
+    use super::*;
+
+    #[test]
+    fn every_glyph_is_a_drawing_of_its_own() {
+        let renderer = SvgRenderer::new(Arc::new(Assets));
+        let mut seen = HashSet::new();
+        for glyph in Glyph::ALL {
+            let drawing = Assets.load(&glyph.path()).unwrap().expect("a file");
+            renderer.parse_svg(&drawing).expect("a readable SVG");
+            assert!(seen.insert(drawing), "{glyph:?} looks like another glyph");
+        }
+    }
 }

@@ -37,7 +37,7 @@ sudo apt install gcc g++ clang libfontconfig-dev libwayland-dev \
 - `assets/icon`: the application icon. `kitban-small.svg` is redrawn for 16 and 24 px
 - `assets/brand`: the AbyssinianSystems mark, and the cat drawn in the app
 - `assets/fonts`: Inter and JetBrains Mono, under the SIL Open Font License beside them
-- `assets/glyph`: the status symbols
+- `assets/glyph`: the icons for statuses, card types and the sidebar
 
 ## Test
 
