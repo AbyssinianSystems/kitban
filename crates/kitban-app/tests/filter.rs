@@ -10,7 +10,7 @@ fn open(cx: &mut TestAppContext) -> WindowHandle<Root> {
     cx.update(gpui_kit::init);
     let today = date(2027, 3, 10);
     cx.open_window(size(px(1280.), px(720.)), |window, cx| {
-        let board = cx.new(|_| BoardView::new(sample_workspace(today), true));
+        let board = cx.new(|_| BoardView::new(sample_workspace(today)));
         let shell = cx.new(|_| Shell::new(board, Source::Sample, today));
         Root::new(shell, window, cx)
     })

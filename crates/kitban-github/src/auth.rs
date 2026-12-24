@@ -6,22 +6,36 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, GitHub, Result};
 
-/// How much a sign-in may see. `offline_access` asks for a token that expires
-/// and can be refreshed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Access {
-    /// Boards, and items from public repositories.
-    Boards,
-    /// Also items from private repositories. GitHub has no read-only scope for
+/// What a sign-in may do besides reading boards and items from public
+/// repositories, which is the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Access {
+    /// See items from private repositories. GitHub has no read-only scope for
     /// those, so this grants more than Kitban uses.
-    PrivateItems,
+    pub private_items: bool,
+    /// Move items in projects. Sign-ins kept by versions that could not lack it.
+    #[serde(default)]
+    pub move_items: bool,
 }
 
 impl Access {
-    fn scopes(self) -> &'static str {
-        match self {
-            Self::Boards => "read:project read:org offline_access",
-            Self::PrivateItems => "read:project read:org offline_access repo",
+    /// `offline_access` asks for a token that expires and can be refreshed.
+    fn scopes(self) -> String {
+        let project = if self.move_items {
+            "project"
+        } else {
+            "read:project"
+        };
+        let private = if self.private_items { " repo" } else { "" };
+        format!("{project} read:org offline_access{private}")
+    }
+
+    /// From the scopes GitHub says it granted, separated by commas.
+    fn granted(scopes: &str) -> Self {
+        let has = |scope: &str| scopes.split(',').any(|granted| granted.trim() == scope);
+        Self {
+            private_items: has("repo"),
+            move_items: has("project"),
         }
     }
 }
@@ -55,13 +69,14 @@ pub struct Token {
     pub(crate) access_token: String,
     refresh_token: Option<String>,
     expires_at: Option<Timestamp>,
-    private_items: bool,
+    #[serde(flatten)]
+    access: Access,
 }
 
 impl Token {
-    /// Whether the user granted [`Access::PrivateItems`].
-    pub fn sees_private_items(&self) -> bool {
-        self.private_items
+    /// What the user granted.
+    pub fn access(&self) -> Access {
+        self.access
     }
 
     /// Whether to refresh before use. Counts the last minutes as expired so
@@ -97,7 +112,6 @@ struct Grant {
     refresh_token: Option<String>,
     /// Seconds from now.
     expires_in: Option<i64>,
-    /// The scopes the user granted, separated by commas.
     #[serde(default)]
     scope: String,
 }
@@ -110,7 +124,7 @@ impl From<Grant> for Token {
             expires_at: grant
                 .expires_in
                 .map(|seconds| Timestamp::now() + SignedDuration::from_secs(seconds)),
-            private_items: grant.scope.split(',').any(|scope| scope == "repo"),
+            access: Access::granted(&grant.scope),
         }
     }
 }
@@ -119,7 +133,7 @@ impl GitHub {
     pub fn start_sign_in(&self, access: Access) -> Result<DeviceCode> {
         self.post_form(
             "/login/device/code",
-            &[("client_id", &self.client_id), ("scope", access.scopes())],
+            &[("client_id", &self.client_id), ("scope", &access.scopes())],
         )
     }
 
@@ -160,7 +174,15 @@ impl GitHub {
             ],
         )?;
         match answer {
-            TokenAnswer::Granted(grant) => Ok(grant.into()),
+            TokenAnswer::Granted(grant) => {
+                // An answer that names no scopes means they did not change.
+                let unchanged = grant.scope.is_empty();
+                let mut fresh = Token::from(grant);
+                if unchanged {
+                    fresh.access = token.access;
+                }
+                Ok(fresh)
+            }
             TokenAnswer::Refused { error, .. } if error == "bad_refresh_token" => {
                 Err(Error::Unauthorized)
             }

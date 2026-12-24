@@ -4,8 +4,10 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Div, DragMoveEvent, ScrollHandle, SharedString, Window, div, px};
-use kitban_core::{Card, Column, ColumnKey, Filter, ItemId, Placement, Workspace};
+use gpui_kit::{
+    App, Context, Div, DragMoveEvent, EventEmitter, ScrollHandle, SharedString, Window, div, px,
+};
+use kitban_core::{Card, Column, ColumnKey, Filter, ItemId, Move, Placement, Workspace};
 
 use crate::card_parts::{Chip, Phase, assignees, days, number};
 use crate::icons::{KindIcon, StatusIcon};
@@ -52,11 +54,9 @@ impl Render for DraggedCard {
     }
 }
 
+/// Shows the cards and lets the user drag them. Emits each [`Move`] it made.
 pub struct BoardView {
     workspace: Workspace,
-    /// Whether cards can be dragged. Moves are not sent to GitHub yet, so only
-    /// sample data allows it.
-    editable: bool,
     /// Whether more projects are on their way.
     loading: bool,
     /// Whether a drop on the hovered card lands below it instead of above.
@@ -65,11 +65,12 @@ pub struct BoardView {
     scroll: ScrollHandle,
 }
 
+impl EventEmitter<Move> for BoardView {}
+
 impl BoardView {
-    pub fn new(workspace: Workspace, editable: bool) -> Self {
+    pub fn new(workspace: Workspace) -> Self {
         Self {
             workspace,
-            editable,
             loading: false,
             drop_below: false,
             scroll: ScrollHandle::new(),
@@ -104,7 +105,8 @@ impl BoardView {
     }
 
     fn drop_card(&mut self, item: &ItemId, placement: &Placement, cx: &mut Context<Self>) {
-        if self.workspace.move_item(item, placement).is_some() {
+        if let Some(change) = self.workspace.move_item(item, placement) {
+            cx.emit(change);
             cx.notify();
         }
     }
@@ -224,10 +226,8 @@ impl BoardView {
             .bg(theme::CARD)
             .hover(|style| style.bg(theme::ELEVATED).border_color(theme::LINE_STRONG))
             .text_sm()
-            .when(self.editable, |this| {
-                this.cursor_grab()
-                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            })
+            .cursor_grab()
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .can_drop(accepted_by(column))
             // Every card hears every move, so only the one under the pointer
             // decides which side the drop lands on.
