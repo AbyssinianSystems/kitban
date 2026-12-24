@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    # The release workflow's own release/vX.Y.Z branches are left out.
+    branches: [main, 'release/[0-9]*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Only a newer push to the same pull request cancels a run. Every merge into a
+  # release branch keeps its own result, so a break can be traced to one commit.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS runs only on pull requests into main, where the ruleset requires it.
+        os: >-
+          ${{ fromJSON(github.base_ref == 'main'
+          && '["windows-latest", "ubuntu-24.04", "macos-latest"]'
+          || '["windows-latest", "ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: >
+          sudo apt-get update && sudo apt-get install -y
+          clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev
+          libx11-xcb-dev libssl-dev libzstd-dev libvulkan1
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build -p kitban-app --locked

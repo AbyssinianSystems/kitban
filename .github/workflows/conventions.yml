@@ -1,0 +1,35 @@
+name: Conventions
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  conventions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: .github/scripts/test-check-pr.sh
+      - run: .github/scripts/check-pr.sh
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+      - if: github.base_ref == 'main' && startsWith(github.head_ref, 'release/v')
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - if: github.base_ref == 'main' && startsWith(github.head_ref, 'release/v')
+        run: npm ci --ignore-scripts
+      - if: github.base_ref == 'main' && startsWith(github.head_ref, 'release/v')
+        run: .github/scripts/check-version.sh "$HEAD_REF"
+        env:
+          HEAD_REF: ${{ github.head_ref }}

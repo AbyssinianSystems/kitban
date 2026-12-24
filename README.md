@@ -1,0 +1,49 @@
+<img src="assets/icon/kitban.svg" alt="" width="96">
+
+# Kitban
+
+**Herd your GitHub Projects. One board and one timeline across all the projects you pick.**
+
+A desktop app for GitHub Projects, written in Rust with [GPUI Kit](https://github.com/longbridge/gpui-kit).
+
+Early prototype: sign in with GitHub, choose projects, and see their items on one board and one timeline. It is read-only for now. Without signing in you can look around with sample data.
+
+Narrow down the board and timeline by text, project, status, assignee, label or type. Filters last until you clear them or close Kitban.
+
+Projects often name the same step differently. Under **Columns**, send each status to the board column it belongs in, such as "Backlog" and "Ready" to "Todo". This changes only how Kitban shows them, not your projects on GitHub.
+
+Kitban first asks GitHub to read your projects and organizations. Items from private repositories stay hidden until you choose "Show private items", because GitHub has no read-only permission for those: granting it gives full access to your private repositories. The sign-in is kept in your system's credential store.
+
+Kitban remembers the projects you opened and shows them as they last loaded while it fetches changes, or when you are offline. That copy, private items included, is an unencrypted file in your user folder (`%LOCALAPPDATA%\kitban` on Windows). Signing out deletes it.
+
+## Run
+
+```sh
+cargo run -p kitban-app
+```
+
+Rustup installs the pinned toolchain on first use. On Linux, install these first:
+
+```sh
+sudo apt install gcc g++ clang libfontconfig-dev libwayland-dev \
+  libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1
+```
+
+## Layout
+
+- `crates/kitban-core`: projects, and the board and timeline that combine them, with no UI or network dependency
+- `crates/kitban-github`: signs in to GitHub and loads projects; `graphql/schema.graphql` is GitHub's published schema
+- `crates/kitban-app`: the desktop app
+- `assets/icon`: the application icon. `kitban-small.svg` is redrawn for 16 and 24 px
+
+## Test
+
+```sh
+cargo test --workspace
+```
+
+## License
+
+[GPL-3.0-only](LICENSE)
+
+Kitban is not affiliated with or endorsed by GitHub.

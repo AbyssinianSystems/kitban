@@ -1,0 +1,23 @@
+name: Task
+description: A feature, change or chore
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: The problem, and who has it.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance criteria
+      description: What must be true when this is done. The pull request does exactly this.
+      value: "- [ ] "
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Files or areas it touches, decisions already made, and what is out of scope.
