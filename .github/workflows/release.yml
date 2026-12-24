@@ -4,9 +4,10 @@ name: Release
 # two runs, with a stop between them for the maintainer. Both use one commit.
 #
 # First run, mode `release`:
-#   cut      semantic-release picks the version of `branch` from its pull
-#            request titles and stops if it does not belong to that branch.
-#            The version commit goes on release/vX.Y.Z, and a draft pull
+#   sync     the release app merges main into `branch` if it is behind
+#   plan     semantic-release picks the version of `branch` from its pull
+#            request titles and stops if it does not belong to that branch
+#   cut      the version commit goes on release/vX.Y.Z, and a draft pull
 #            request into main opens
 #   build    that commit is checked, tested, built and packed on Windows,
 #            Linux and macOS
@@ -63,67 +64,67 @@ permissions:
   contents: read
 
 jobs:
-  cut:
+  # Brings the release branch up to date with main, as the release app. Only
+  # this workflow's own scripts run here: nothing from the branch.
+  sync:
     if: inputs.mode != 'publish'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
-      contents: write # the release/vX.Y.Z branch
+      contents: read
       id-token: write # to get the release app's token without a stored key
-      # To read the pull requests in the release, and to see that one that
-      # resolved a conflict is green.
+      # To see that a pull request that resolved a conflict is green.
       checks: read
       pull-requests: read
       statuses: read
-    outputs:
-      sha: ${{ steps.cut.outputs.sha }}
-      tag: ${{ steps.cut.outputs.tag }}
     steps:
       - name: Releases are cut from main's copy of this workflow
         if: github.ref != 'refs/heads/main' && (inputs.mode == 'release' || inputs.mode == 'merge-main')
         run: |
           echo "::error::Run this workflow on main and name the release branch in its branch field."
           exit 1
-      # The whole history and the tags are needed to find the last release.
-      # The branch gets a folder of its own, so the release tools that run
-      # with the app's token are always this workflow's own version.
-      # Not actions/checkout: the credentials it keeps would also be sent with
-      # the release app's push, and GitHub would take the push for this job's.
-      - name: Checkout
+      - name: Check the branch name
         env:
-          TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           BRANCH: ${{ inputs.branch }}
         run: |
           if [[ ! $BRANCH =~ ^release/[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Name the open release branch, such as release/0.2, not '$BRANCH'."
             exit 1
           fi
-          git init -q .
-          git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}"
-          git fetch -q --tags origin "+refs/heads/*:refs/remotes/origin/*" "$GITHUB_SHA"
-          git checkout -q --detach "$GITHUB_SHA"
-          git worktree add -q -B "$BRANCH" "$RUNNER_TEMP/tree" "refs/remotes/origin/$BRANCH"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      # A dry run on main asks for a token that can change nothing, so the
+      # app's setup can be checked without releasing.
+      - name: Check the release app's setup
+        if: inputs.mode == 'dry-run' && vars.RELEASE_APP_CLIENT_ID != '' && github.ref == 'refs/heads/main'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          node-version: 26
-          cache: npm
-      # No install scripts: this job can ask for the app's token.
-      - if: inputs.mode != 'merge-main'
-        run: npm ci --ignore-scripts
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          permission-contents: read
       # The app has no private key. It trusts this workflow file on main.
       - name: Release app token
         id: app
-        # A dry run on main asks too, so the setup can be checked without releasing.
-        if: vars.RELEASE_APP_CLIENT_ID != '' && github.ref == 'refs/heads/main'
+        if: (inputs.mode == 'release' || inputs.mode == 'merge-main') && vars.RELEASE_APP_CLIENT_ID != ''
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           permission-contents: write
-          permission-pull-requests: write
           # GitHub refuses a merge of main without it when main and the
           # release branch both changed the same workflow file.
           permission-workflows: write
+      # The branch gets a folder of its own, apart from the scripts.
+      # Not actions/checkout: the credentials it keeps would also be sent with
+      # the release app's push, and GitHub would take the push for this job's.
+      - name: Checkout
+        if: inputs.mode == 'release' || inputs.mode == 'merge-main'
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          git init -q .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}"
+          git fetch -q origin "+refs/heads/*:refs/remotes/origin/*" "$GITHUB_SHA"
+          git checkout -q --detach "$GITHUB_SHA"
+          git worktree add -q -B "$BRANCH" "$RUNNER_TEMP/tree" "refs/remotes/origin/$BRANCH"
       # A push with the app's token starts CI on the branch. One with the
       # workflow's own token would not, and could not pass the branch's rules.
       # Without the app, `release` goes on and refuses a branch that is behind.
@@ -139,11 +140,99 @@ jobs:
           GIT_COMMITTER_NAME: github-actions[bot]
           GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
         run: node .github/scripts/release/merge-main.mjs "$RUNNER_TEMP/tree" "$BRANCH" "$PULL_REQUEST"
-      - name: Version, notes and pull request
-        id: cut
-        if: inputs.mode != 'merge-main'
+
+  # Works out the version, the notes and the issues. semantic-release reads
+  # the branch's own .releaserc.json, and a config file can load code, so this
+  # job can only read: no token that writes, no id-token, no cache. `cut`
+  # checks what it hands over.
+  plan:
+    needs: sync
+    if: inputs.mode != 'merge-main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read # the "Part of #N" lines of the pull requests in the release
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The whole history and the tags are needed to find the last release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.branch }}
+          path: tree
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - run: npm ci --ignore-scripts
+      - name: Version, notes and issues
+        id: plan
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+          MODE: ${{ inputs.mode }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: node .github/scripts/release/plan.mjs "$GITHUB_WORKSPACE/tree" "$BRANCH" "$MODE" "$RUNNER_TEMP/release-plan"
+      - if: steps.plan.outputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan
+          overwrite: true
+          if-no-files-found: error
+
+  # Commits the version and opens the pull request. It holds tokens that can
+  # write, so it runs only this workflow's own scripts: no npm install, and
+  # nothing from the branch.
+  cut:
+    needs: plan
+    if: needs.plan.outputs.version != '' && (inputs.mode == 'release' || inputs.mode == 'dry-run')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # the release/vX.Y.Z branch
+      id-token: write # to get the release app's token without a stored key
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.cut.outputs.sha }}
+      tag: ${{ steps.cut.outputs.tag }}
+    steps:
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          git init -q .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}"
+          git fetch -q --tags origin "+refs/heads/*:refs/remotes/origin/*" "$GITHUB_SHA"
+          git checkout -q --detach "$GITHUB_SHA"
+          git worktree add -q -B "$BRANCH" "$RUNNER_TEMP/tree" "refs/remotes/origin/$BRANCH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan
+      # Only to open the pull request: one opened with the workflow's own
+      # token gets no checks.
+      - name: Release app token
+        id: app
+        if: inputs.mode == 'release' && vars.RELEASE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          permission-contents: read
+          permission-pull-requests: write
+      - name: Version commit and pull request
+        id: cut
+        env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           BRANCH: ${{ inputs.branch }}
@@ -152,10 +241,9 @@ jobs:
           GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
           GIT_COMMITTER_NAME: github-actions[bot]
           GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
-        run: node .github/scripts/release/cut.mjs "$RUNNER_TEMP/tree" "$BRANCH" "$MODE"
+        run: node .github/scripts/release/cut.mjs "$RUNNER_TEMP/tree" "$BRANCH" "$MODE" "$RUNNER_TEMP/release-plan"
       # What the second run needs to know: outputs do not cross runs.
-      - if: steps.cut.outputs.sha != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-info
           path: ${{ runner.temp }}/release-info
@@ -183,7 +271,10 @@ jobs:
         with:
           ref: ${{ needs.cut.outputs.sha }}
           persist-credentials: false
+      # Read only: what a release run builds is never kept for later runs.
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          save-if: false
       - name: Install Linux libraries
         if: runner.os == 'Linux'
         run: >
@@ -284,7 +375,7 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: |
           next="To publish"
-          [[ "$MODE" == release ]] || next="To try the second step, which publishes nothing after a dry run"
+          [[ "$MODE" == release ]] || next="To try the checks of the second step, which asks for no approval and publishes nothing after a dry run"
           echo "Every platform is built and tested. $next, run **Release** on main with mode \`publish\` and run ID \`$GITHUB_RUN_ID\`." >> "$GITHUB_STEP_SUMMARY"
 
   verify:
@@ -351,14 +442,15 @@ jobs:
         run: node .github/scripts/release/check-run.mjs pr "$TAG" "$SHA"
       - name: A dry run is never published
         if: steps.info.outputs.mode != 'release'
-        run: echo "Run $RUN_ID was a dry run and passed every check. Nothing is merged, tagged or published, also after an approval." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Run $RUN_ID was a dry run and passed every check. Nothing is merged, tagged or published, and no approval is asked for." >> "$GITHUB_STEP_SUMMARY"
 
-  # The gate. It runs after a dry run too, so it can be tried without a
-  # release. It is a job of its own because naming an environment changes the
-  # identity a job shows to other services, and the release app has to
-  # recognize `merge`.
+  # The gate. Not after a dry run: an approval that changes nothing would
+  # look the same as a real one. It is a job of its own because naming an
+  # environment changes the identity a job shows to other services, and the
+  # release app has to recognize `merge`.
   approve:
     needs: verify
+    if: needs.verify.outputs.mode == 'release'
     runs-on: ubuntu-24.04
     environment: release
     permissions: {}

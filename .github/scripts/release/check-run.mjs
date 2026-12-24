@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 export const WORKFLOW = ".github/workflows/release.yml";
 
 /** Every job that has to have run, by the name GitHub gives it. */
-export const REQUIRED = ["cut", "build (windows-latest)", "build (ubuntu-24.04)", "build (macos-latest)", "ready"];
+export const REQUIRED = ["sync", "plan", "cut", "build (windows-latest)", "build (ubuntu-24.04)", "build (macos-latest)", "ready"];
 
 /** Why the run cannot be published. An empty list means it can. */
 export function runProblems(run, jobs) {
@@ -36,11 +36,24 @@ export function runProblems(run, jobs) {
   return found;
 }
 
-/** Why the `approve` job would not stop for anyone. `env` is undefined when there is no such environment. */
-export function gateProblems(env) {
+/**
+ * Why the `approve` job would not stop for the right person. `env` is
+ * undefined when there is no such environment, and `policies` are the
+ * branches and tags it may be used from.
+ */
+export function gateProblems(env, policies = []) {
+  const how = "Set it up as CONTRIBUTING.md says.";
   const rule = env?.protection_rules?.find((r) => r.type === "required_reviewers");
-  if (rule?.reviewers?.length) return [];
-  return ["The GitHub environment `release` has no required reviewer, so nothing would wait for approval. Set it up as CONTRIBUTING.md says."];
+  if (!rule?.reviewers?.length) {
+    return [`The GitHub environment \`release\` has no required reviewer, so nothing would wait for approval. ${how}`];
+  }
+  const found = [];
+  if (env.can_admins_bypass !== false) found.push(`Administrators can skip the approval of the \`release\` environment. ${how}`);
+  const onlyMain = policies.length === 1 && policies[0].name === "main" && (policies[0].type ?? "branch") === "branch";
+  if (!env.deployment_branch_policy?.custom_branch_policies || !onlyMain) {
+    found.push(`The \`release\` environment must be limited to the branch main. ${how}`);
+  }
+  return found;
 }
 
 /**
@@ -70,7 +83,9 @@ function main([command, ...args]) {
   let found;
   if (command === "gate") {
     // The list, because asking for a missing environment by name is an error.
-    found = gateProblems(api("environments?per_page=100").environments.find((e) => e.name === "release"));
+    const env = api("environments?per_page=100").environments.find((e) => e.name === "release");
+    const custom = env?.deployment_branch_policy?.custom_branch_policies;
+    found = gateProblems(env, custom ? api("environments/release/deployment-branch-policies?per_page=100").branch_policies : []);
   } else if (command === "jobs") {
     const [id] = args;
     if (!/^\d+$/.test(id ?? "")) found = ["Give the ID of the Release run to publish: the number in its address."];

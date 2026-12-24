@@ -75,6 +75,22 @@ export function issues(bodies) {
   return [...found].sort((a, b) => a - b);
 }
 
+/**
+ * Why a plan from plan.mjs cannot be used. That job runs the branch's release
+ * config, so nothing in the plan is taken on trust. `tip` is the branch now.
+ */
+export function planProblems(plan, tip) {
+  const found = [];
+  if (typeof plan?.version !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(plan.version)) {
+    found.push("The plan has no version of the form X.Y.Z.");
+  }
+  if (!Array.isArray(plan?.closes) || !plan.closes.every((n) => Number.isSafeInteger(n) && n > 0)) {
+    found.push("The plan's list of issues is not a list of numbers.");
+  }
+  if (plan?.base !== tip) found.push("The branch moved after its version was worked out. Run this again.");
+  return found;
+}
+
 export function nextPatch(version) {
   const [major, minor, patch] = version.split(".").map(Number);
   return `${major}.${minor}.${patch + 1}`;

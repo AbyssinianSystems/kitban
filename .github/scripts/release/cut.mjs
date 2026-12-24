@@ -1,20 +1,18 @@
-// First job of the Release workflow: works out the next version of a release
-// branch and commits it. That commit is what gets built, tested, merged and,
-// last of all, tagged. Nothing here makes a tag that leaves this machine.
+// Commits the version that plan.mjs worked out on top of a release branch.
+// That commit is what gets built, tested, merged and, last of all, tagged.
+// Nothing here makes a tag.
 //
-//   node .github/scripts/release/cut.mjs <checkout> <branch> release|dry-run|version-only
+//   node .github/scripts/release/cut.mjs <checkout> <branch> release|dry-run <plan folder>
 //
-// semantic-release runs in dry-run mode only, for the version and the notes:
-// left to itself it tags before anything is built. The release rules come from
-// the branch's own .releaserc.json.
+// This job holds the tokens that can write, so it runs only this workflow's
+// own scripts and nothing from the branch. The plan comes from a job that ran
+// the branch's release config, so it is checked here before it is used.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import semanticRelease from "semantic-release";
-import { baseline, belongs, commitVersion, issues, lastTag, nextPatch, ownCommits, problems, pullRequests } from "./cut-steps.mjs";
+import { belongs, commitVersion, planProblems, problems } from "./cut-steps.mjs";
 
-const [root, branch, mode] = process.argv.slice(2);
+const [root, branch, mode, folder] = process.argv.slice(2);
 const { env } = process;
 const run = (command, args, extra) =>
   execFileSync(command, args, { cwd: root, env: { ...env, ...extra }, encoding: "utf8", maxBuffer: 64 << 20 }).trim();
@@ -30,51 +28,24 @@ const summary = (text) => {
   console.log(text);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${text}\n`);
 };
-const stop = (text) => {
-  console.log(`::error::${text}`);
+const stop = (...texts) => {
+  for (const text of texts) console.log(`::error::${text}`);
   process.exit(1);
 };
 
-const found = problems(git, branch);
+if (mode !== "release" && mode !== "dry-run") stop(`Nothing is committed in ${mode} mode.`);
+const plan = JSON.parse(readFileSync(join(folder, "plan.json"), "utf8"));
+const wrong = planProblems(plan, git("rev-parse", "HEAD"));
+if (wrong.length) stop(...wrong);
+const { version, closes } = plan;
+const notes = readFileSync(join(folder, "notes.md"), "utf8").trim();
+
+const found = [...problems(git, branch)];
+if (!belongs(version, branch)) found.push(`v${version} does not belong to ${branch}. Nothing was committed.`);
 for (const problem of found) console.log(`::${mode === "release" ? "error" : "warning"}::${problem}`);
 if (found.length && (mode === "release" || !/^release\/\d+\.\d+$/.test(branch))) process.exit(1);
 
-const since = lastTag(git);
-if (baseline(git)) summary("No release yet, so versions are counted from 0.0.0.");
-
-const result = await semanticRelease(
-  {
-    dryRun: true,
-    branches: [branch],
-    plugins: ["@semantic-release/commit-analyzer", fileURLToPath(new URL("./notes.mjs", import.meta.url))],
-  },
-  // It reads the branch from the workflow's ref, which is always main.
-  { cwd: root, env: { ...env, GITHUB_REF: `refs/heads/${branch}`, GITHUB_REF_NAME: branch } },
-);
-
-let version = result ? result.nextRelease.version : undefined;
-let notes = result ? result.nextRelease.notes : "";
-if (!version) {
-  summary("Nothing to release: no `feat`, `fix`, `perf`, `revert` or breaking change since the last release.");
-  if (mode !== "dry-run") process.exit(mode === "release" ? 1 : 0);
-  version = nextPatch(lastTag(git).slice(1));
-  notes = "";
-  summary(`The dry run goes on as ${version}.`);
-}
 const tag = `v${version}`;
-summary(`## ${tag} from ${branch}\n\n${notes}\n`);
-if (!belongs(version, branch)) {
-  const text = `The pull request titles make this ${tag}, which does not belong to ${branch}. Nothing was committed.`;
-  if (mode === "release") stop(text);
-  console.log(`::warning::${text}`);
-}
-
-// One line for each issue, from the "Part of #N" of the pull requests in this release.
-const subjects = [...ownCommits(git, since)].map((sha) => git("log", "-1", "--format=%s", sha));
-const closes = issues(pullRequests(subjects).map((number) => api(`pulls/${number}`).body)).map((n) => `Closes #${n}`);
-summary(closes.length ? closes.join("\n") : "No pull request in this release names an issue.");
-if (mode === "version-only") process.exit(0);
-
 const head = `release/${tag}`;
 if (mode === "release") {
   // A version that was merged and not tagged would be computed again.
@@ -89,7 +60,7 @@ const sha = commitVersion(git, root, version);
 const info = join(env.RUNNER_TEMP ?? root, "release-info");
 mkdirSync(info, { recursive: true });
 writeFileSync(join(info, "release.json"), `${JSON.stringify({ sha, tag, mode, branch })}\n`);
-writeFileSync(join(info, "notes.md"), `${notes.trim()}\n`);
+writeFileSync(join(info, "notes.md"), `${notes}\n`);
 
 if (mode === "dry-run") {
   // Not a branch: it starts no workflow and shows up nowhere. The last job deletes it.
@@ -110,8 +81,8 @@ const body = [
   `Releases ${tag} from \`${branch}\`. A draft until the maintainer runs Release in \`publish\` mode with run ID ${env.GITHUB_RUN_ID}, which merges it and then tags it.`,
   "Do not merge it by hand or squash it: the tag goes on this branch's own commit. Do not push to this branch. A new commit would not be the one that was built and tested.",
   "The Windows, Linux and macOS checks are posted by that run when its builds and tests pass.",
-  notes.trim(),
-  closes.join("\n"),
+  notes,
+  closes.map((n) => `Closes #${n}`).join("\n"),
 ].filter(Boolean).join("\n\n");
 // A pull request opened with the workflow's own token gets no checks, so it takes the release app's token.
 if (env.RELEASE_TOKEN) {

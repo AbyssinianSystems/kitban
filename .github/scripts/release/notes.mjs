@@ -12,5 +12,7 @@ export async function generateNotes(config, context) {
   // A breaking change is listed wherever it sits: the notes must say when one does.
   const breaking = /^\w+(\([^)]*\))?!:|^BREAKING[ -]CHANGE:/m;
   const listed = commits.filter((c) => own.has(c.hash) || breaking.test(c.message));
-  return writeNotes({ preset: "conventionalcommits", ...config }, { ...context, commits: listed });
+  // plan.mjs points semantic-release at a copy on this machine. The links go to GitHub.
+  const options = { ...context.options, repositoryUrl: `https://github.com/${env.GITHUB_REPOSITORY}` };
+  return writeNotes({ preset: "conventionalcommits", ...config }, { ...context, options, commits: listed });
 }

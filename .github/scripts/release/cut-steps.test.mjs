@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { baseline, belongs, commitVersion, issues, lastTag, nextPatch, ownCommits, problems, pullRequests } from "./cut-steps.mjs";
+import { baseline, belongs, commitVersion, issues, lastTag, nextPatch, ownCommits, planProblems, problems, pullRequests } from "./cut-steps.mjs";
 
 /** A repository at 0.1.0, tagged, with `origin/main` at the tag. */
 function repo(t, { tagged = true } = {}) {
@@ -146,3 +146,17 @@ test("issues are read from the Part of lines, once each", () => {
 });
 
 test("next patch", () => assert.equal(nextPatch("0.3.9"), "0.3.10"));
+
+test("a plan is checked before it is used", () => {
+  const plan = { version: "0.2.0", base: "abc", closes: [7, 31] };
+  assert.deepEqual(planProblems(plan, "abc"), []);
+  assert.deepEqual(planProblems({ ...plan, closes: [] }, "abc"), []);
+  for (const version of ["0.2", "v0.2.0", "0.2.0-beta.1", "0.2.0; rm -rf /", "01.2.0", 2, undefined]) {
+    assert.match(planProblems({ ...plan, version }, "abc").join(), /no version of the form/);
+  }
+  for (const closes of [undefined, "7", [0], [-1], ["7"], [1.5], [7, "31\nCloses #1"]]) {
+    assert.match(planProblems({ ...plan, closes }, "abc").join(), /not a list of numbers/);
+  }
+  assert.match(planProblems(plan, "def").join(), /branch moved/);
+  assert.equal(planProblems(undefined, "abc").length, 3);
+});
