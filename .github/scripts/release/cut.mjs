@@ -10,7 +10,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { belongs, commitVersion, planProblems, problems } from "./cut-steps.mjs";
+import { belongs, commitVersion, mergedRelease, planProblems, problems, releaseTitle } from "./cut-steps.mjs";
 
 const [root, branch, mode, folder] = process.argv.slice(2);
 const { env } = process;
@@ -50,7 +50,7 @@ const head = `release/${tag}`;
 if (mode === "release") {
   // A version that was merged and not tagged would be computed again.
   const owner = env.GITHUB_REPOSITORY.split("/")[0];
-  const merged = api(`pulls?state=closed&base=main&head=${owner}:${head}&per_page=100`).find((pr) => pr.merged_at);
+  const merged = mergedRelease(api(`pulls?state=closed&base=main&head=${owner}:${head}&per_page=100`), version);
   if (merged) stop(`${tag} is already merged as #${merged.number} and has no tag. Finish it: re-run the failed jobs of the Release run that published it.`);
 }
 
@@ -76,7 +76,7 @@ git("push", "-q", "origin", `${sha}:refs/heads/${head}`);
 
 // Not `feat`: this commit is merged on top of the tag, so it would count
 // towards the release after this one.
-const title = `chore(release): ${version}`;
+const title = releaseTitle(version);
 const body = [
   `Releases ${tag} from \`${branch}\`. A draft until the maintainer runs Release in \`publish\` mode with run ID ${env.GITHUB_RUN_ID}, which merges it and then tags it.`,
   "Do not merge it by hand or squash it: the tag goes on this branch's own commit. Do not push to this branch. A new commit would not be the one that was built and tested.",
