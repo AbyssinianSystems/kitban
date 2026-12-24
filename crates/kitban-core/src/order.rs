@@ -224,6 +224,7 @@ mod tests {
             dates: None,
             assignees: vec![],
             labels: vec![],
+            closed: false,
         });
         assert!(workspace.move_column(&ColumnKey::NoStatus, &after("Todo")));
         assert_eq!(names(&workspace)[..3], ["Todo", "No status", "Doing"]);

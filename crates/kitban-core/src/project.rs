@@ -66,6 +66,25 @@ pub struct Item {
     pub assignees: Vec<String>,
     #[serde(default)]
     pub labels: Vec<String>,
+    /// Whether the issue or pull request is closed, which a merge also does.
+    /// Drafts never are. Files kept by versions that did not show it lack it.
+    #[serde(default)]
+    pub closed: bool,
+}
+
+impl Project {
+    /// Notes whether the issue or pull request `reference` is closed. Returns
+    /// whether that is news.
+    pub fn set_closed(&mut self, reference: &str, closed: bool) -> bool {
+        let mut changed = false;
+        for item in &mut self.items {
+            if item.reference.as_deref() == Some(reference) && item.closed != closed {
+                item.closed = closed;
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 /// An item together with the project it belongs to.

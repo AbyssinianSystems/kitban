@@ -1160,3 +1160,165 @@ fn a_sign_in_that_ends_during_moves_names_them(cx: &mut TestAppContext) {
     assert!(problem.contains(moves), "{problem}");
     assert_eq!(server.count(), 5);
 }
+
+/// [`before`], with `a` an issue in this state instead of a draft.
+fn with_issue(state: &str) -> Value {
+    let mut plan = before();
+    plan["data"]["node"]["items"]["nodes"][0]["content"] = json!({
+        "__typename": "Issue",
+        "title": "a",
+        "state": state,
+        "number": 4,
+        "repository": {"nameWithOwner": "me/app"},
+        "assignees": {"nodes": []},
+        "labels": {"nodes": []},
+        "issueFieldValues": {"nodes": []},
+    });
+    plan
+}
+
+/// What GitHub answers when asked only for the issue's state.
+fn now(state: &str) -> (u16, &'static str, Value) {
+    let content = json!({"__typename": "Issue", "state": state});
+    let item = json!({"__typename": "ProjectV2Item", "content": content});
+    (200, "", json!({"data": {"node": item}}))
+}
+
+fn wait(cx: &mut TestAppContext, seconds: u64) {
+    cx.executor().advance_clock(Duration::from_secs(seconds));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_closed_issue_is_marked_until_it_is_open_again(cx: &mut TestAppContext) {
+    let answers = vec![
+        (200, "", with_issue("CLOSED")),
+        (200, "", with_issue("OPEN")),
+    ];
+    let (_, window) = open_plan(cx, MAY_MOVE, answers);
+    assert!(!shows(cx, window, "closed-a"));
+    click(cx, window, "refresh");
+    assert!(shows(cx, window, "closed-a"));
+    assert!(!shows(cx, window, "closed-b"), "a draft has no issue");
+    click(cx, window, "refresh");
+    assert!(!shows(cx, window, "closed-a"));
+}
+
+#[gpui_kit::test]
+fn an_issue_closed_by_a_move_to_done_is_marked_when_it_is_back(cx: &mut TestAppContext) {
+    let answers = vec![
+        (200, "", with_issue("OPEN")),
+        moved(),
+        now("CLOSED"),
+        now("CLOSED"),
+        moved(),
+        // GitHub is slow this time, and out of reach at the first look.
+        (502, "", json!({})),
+        now("CLOSED"),
+    ];
+    let (server, window) = open_plan(cx, MAY_MOVE, answers);
+    click(cx, window, "refresh");
+    drag(cx, window, "card-a", "card-c", 0.8);
+    cx.run_until_parked();
+    wait(cx, 2);
+    assert_eq!(server.count(), 7);
+    assert_eq!(sent(&server, 6)["variables"]["id"], "a");
+    wait(cx, 8);
+    assert_eq!(board(cx, window), ["Todo: b", "Done: c a"]);
+    assert!(!shows(cx, window, "closed-a"), "not in Done");
+
+    drag(cx, window, "card-a", "card-b", 0.2);
+    cx.run_until_parked();
+    assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
+    assert!(shows(cx, window, "closed-a"));
+    wait(cx, 2);
+    wait(cx, 8);
+    assert!(shows(cx, window, "closed-a"));
+    assert_eq!(problems(cx, window), "");
+    assert_eq!(server.count(), 11);
+    wait(cx, 60);
+    assert_eq!(server.count(), 11, "it stops looking");
+}
+
+#[gpui_kit::test]
+fn a_card_moved_straight_back_is_marked_once_its_issue_closes(cx: &mut TestAppContext) {
+    let answers = vec![
+        (200, "", with_issue("OPEN")),
+        moved(),
+        moved(),
+        now("OPEN"),
+        now("CLOSED"),
+    ];
+    let (server, window) = open_plan(cx, MAY_MOVE, answers);
+    click(cx, window, "refresh");
+    drag(cx, window, "card-a", "card-c", 0.8);
+    cx.run_until_parked();
+    drag(cx, window, "card-a", "card-b", 0.2);
+    cx.run_until_parked();
+    wait(cx, 2);
+    assert_eq!(server.count(), 8, "one look for both moves");
+    assert!(!shows(cx, window, "closed-a"));
+    wait(cx, 8);
+    assert!(shows(cx, window, "closed-a"));
+    assert_eq!(server.count(), 9);
+}
+
+#[gpui_kit::test]
+fn moving_a_draft_does_not_look_for_an_issue(cx: &mut TestAppContext) {
+    let (server, window) = open_plan(cx, MAY_MOVE, vec![moved()]);
+    drag(cx, window, "card-b", "card-c", 0.8);
+    cx.run_until_parked();
+    wait(cx, 10);
+    assert_eq!(server.count(), 5);
+}
+
+#[gpui_kit::test]
+fn a_closed_issue_is_marked_in_every_open_project(cx: &mut TestAppContext) {
+    let mut other = with_issue("OPEN");
+    let cards = &mut other["data"]["node"]["items"]["nodes"];
+    cards[0]["id"] = json!("x");
+    cards.as_array_mut().unwrap().truncate(1);
+    let server = stand_in(vec![
+        (200, "", code()),
+        (
+            200,
+            "",
+            json!({"access_token": "token-1", "scope": MAY_MOVE}),
+        ),
+        (200, "", projects_named(&["P1", "P2"])),
+        // Either project may get either answer.
+        (200, "", with_issue("OPEN")),
+        (200, "", other),
+        moved(),
+        now("CLOSED"),
+    ]);
+    let window = open(cx, &server);
+    sign_in(cx, window);
+    click(cx, window, "project-P1");
+    click(cx, window, "project-P2");
+    click(cx, window, "open-projects");
+    drag(cx, window, "card-a", "card-c", 0.8);
+    cx.run_until_parked();
+    assert!(!shows(cx, window, "closed-x"));
+    wait(cx, 2);
+    assert!(shows(cx, window, "closed-x"));
+    assert!(!shows(cx, window, "closed-a"), "in Done");
+}
+
+#[gpui_kit::test]
+fn a_sign_in_that_ends_before_the_look_at_an_issue_is_noticed(cx: &mut TestAppContext) {
+    let answers = vec![
+        (200, "", with_issue("OPEN")),
+        moved(),
+        (401, "", json!({"message": "Bad credentials"})),
+    ];
+    let (server, window) = open_plan(cx, MAY_MOVE, answers);
+    click(cx, window, "refresh");
+    drag(cx, window, "card-a", "card-c", 0.8);
+    cx.run_until_parked();
+    assert!(!shows(cx, window, "sign-in"));
+    wait(cx, 2);
+    assert!(shows(cx, window, "sign-in"));
+    wait(cx, 60);
+    assert_eq!(server.count(), 7);
+}

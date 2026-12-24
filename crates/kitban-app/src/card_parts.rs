@@ -152,6 +152,19 @@ fn badge(text: String) -> Div {
         .child(text)
 }
 
+/// Says that a card's issue or pull request is closed. Filled, so that it does
+/// not look like one of the labels beside it.
+pub fn closed_mark() -> Div {
+    div()
+        .flex_none()
+        .px(px(7.))
+        .py(px(2.))
+        .rounded_full()
+        .bg(theme::LINE_STRONG)
+        .text_color(theme::TEXT)
+        .child("Closed")
+}
+
 /// A small bordered label.
 #[derive(IntoElement)]
 pub struct Chip(pub SharedString);

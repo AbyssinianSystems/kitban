@@ -12,7 +12,7 @@ use gpui_kit::{
     WeakEntity, Window, div, px,
 };
 use jiff::{civil::Date, tz::TimeZone};
-use kitban_core::{ColumnMap, ColumnOrder, Move, ProjectId, Workspace};
+use kitban_core::{ColumnMap, ColumnOrder, ItemId, ItemKind, Move, ProjectId, Workspace};
 use kitban_github::{
     Access, DeviceCode, Error, GitHub, LoadedProject, Poll, ProjectList, ProjectSummary, Token,
 };
@@ -35,6 +35,11 @@ const CREDENTIAL: &str = "https://github.com/AbyssinianSystems/kitban";
 
 /// How many projects load at the same time.
 const LOADERS: usize = 6;
+
+/// How long to wait before each look at whether a move closed the card's issue.
+/// A project's own workflows can close it, which GitHub does about a second
+/// after it has answered the move. The second look is for when it takes longer.
+const STATE_CHECKS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(8)];
 
 /// Where Kitban keeps things on this computer. What has no file lasts until
 /// Kitban closes.
@@ -65,6 +70,8 @@ struct Load {
     project: ProjectSummary,
     /// How many cards had been moved in the project when this started.
     moves_before: usize,
+    /// How many of `states_read` there were when this started.
+    states_before: usize,
     result: Task<Result<LoadedProject, Error>>,
 }
 
@@ -117,6 +124,12 @@ pub struct Session {
     loaders: Vec<Task<()>>,
     /// Sends the first of `moves`.
     mover: Task<()>,
+    /// Finds out whether the issues of cards that were moved are now closed. A
+    /// later move of the same card starts over.
+    state_checks: HashMap<ItemId, Task<()>>,
+    /// The issues those checks read while projects were loading, by reference,
+    /// and whether each was closed. What loads may be from before that.
+    states_read: Vec<(String, bool)>,
 }
 
 enum Stage {
@@ -169,6 +182,8 @@ impl Session {
             task: Task::ready(()),
             loaders: vec![],
             mover: Task::ready(()),
+            state_checks: HashMap::new(),
+            states_read: vec![],
         };
         session.restore(cx);
         session
@@ -309,6 +324,7 @@ impl Session {
         self.loaded.clear();
         self.stop_loading();
         self.mover = Task::ready(());
+        self.state_checks.clear();
         self.unmoved.clear();
         self.needs_permission = false;
         self.shell = None;
@@ -320,6 +336,7 @@ impl Session {
         self.loaders.clear();
         self.loading.clear();
         self.queue.clear();
+        self.states_read.clear();
     }
 
     fn list_projects(&mut self, cx: &mut Context<Self>) {
@@ -400,11 +417,12 @@ impl Session {
                 let Load {
                     project,
                     moves_before,
+                    states_before,
                     result,
                 } = load;
                 let result = result.await;
                 this.update(cx, |this, cx| {
-                    this.finish_loading(project, moves_before, result, cx);
+                    this.finish_loading(project, moves_before, states_before, result, cx);
                 })
                 .ok();
             }
@@ -422,6 +440,7 @@ impl Session {
         let result = self.call(move |github, token| github.load_project(token, &id), cx)?;
         Some(Load {
             moves_before: self.move_count(&project.id),
+            states_before: self.states_read.len(),
             project,
             result,
         })
@@ -435,6 +454,7 @@ impl Session {
         &mut self,
         project: ProjectSummary,
         moves_before: usize,
+        states_before: usize,
         result: Result<LoadedProject, Error>,
         cx: &mut Context<Self>,
     ) {
@@ -445,7 +465,10 @@ impl Session {
         }
         self.loading.retain(|loading| *loading != project.id);
         match result {
-            Ok(loaded) => {
+            Ok(mut loaded) => {
+                for (reference, closed) in self.states_read.iter().skip(states_before) {
+                    loaded.project.set_closed(reference, *closed);
+                }
                 self.loaded
                     .retain(|earlier| earlier.project.id != project.id);
                 self.loaded.push(loaded);
@@ -462,6 +485,7 @@ impl Session {
             Err(error) => self.report(self.explain(&error, &project.title)),
         }
         if self.loading.is_empty() {
+            self.states_read.clear();
             self.keep_projects();
         }
         self.show_loaded(cx);
@@ -535,6 +559,9 @@ impl Session {
                         loaded.project.apply(&change);
                     }
                 }
+                if change.status.is_some() {
+                    self.check_state(change.item, cx);
+                }
                 if self.moves.is_empty() {
                     self.keep_projects();
                 }
@@ -555,6 +582,65 @@ impl Session {
             self.loaders.push(Self::start_loader(cx));
         }
         self.show_loaded(cx);
+    }
+
+    /// Finds out whether a move closed the card's issue, or opened it again.
+    fn check_state(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        let mut items = self.loaded.iter().flat_map(|loaded| &loaded.project.items);
+        if items.any(|item| item.id == id && item.kind == ItemKind::Draft) {
+            return;
+        }
+        self.state_checks.retain(|_, check| !check.is_ready());
+        let item = id.clone();
+        let check = cx.spawn(async move |this, cx| {
+            for wait in STATE_CHECKS {
+                cx.background_executor().timer(wait).await;
+                let id = item.clone();
+                let call = this.update(cx, |this, cx| {
+                    this.call(move |github, token| github.item_closed(token, &id), cx)
+                });
+                let Ok(Some(call)) = call else { return };
+                let result = call.await;
+                this.update(cx, |this, cx| this.finish_state_check(&item, result, cx))
+                    .ok();
+            }
+        });
+        self.state_checks.insert(id, check);
+    }
+
+    fn finish_state_check(
+        &mut self,
+        id: &ItemId,
+        result: Result<Option<bool>, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let closed = match result {
+            Ok(Some(closed)) => closed,
+            Err(error @ Error::Unauthorized) => {
+                return self.end_sign_in(Some(sign_in_again(&error)), cx);
+            }
+            // The move itself worked, and the next refresh brings the state too.
+            Ok(None) | Err(_) => return,
+        };
+        let items = || self.loaded.iter().flat_map(|loaded| &loaded.project.items);
+        let Some(item) = items().find(|item| item.id == *id) else {
+            return;
+        };
+        let Some(reference) = item.reference.clone() else {
+            return;
+        };
+        // The same issue can be on several of the open projects.
+        let mut changed = false;
+        for loaded in &mut self.loaded {
+            changed |= loaded.project.set_closed(&reference, closed);
+        }
+        if !self.loading.is_empty() {
+            self.states_read.push((reference, closed));
+        }
+        if changed {
+            self.keep_projects();
+            self.show_loaded(cx);
+        }
     }
 
     /// Queues a project whose state on GitHub is unknown after a failed move.
@@ -1186,5 +1272,89 @@ impl Render for Session {
             .child(title_bar().child(lockup()))
             .child(div().flex_1().min_h_0().w_full().child(content))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use serde_json::json;
+
+    use super::*;
+
+    /// A project as GitHub has it while issue `a` is open or closed.
+    fn plan(closed: bool) -> LoadedProject {
+        serde_json::from_value(json!({
+            "project": {
+                "id": "P1",
+                "title": "Plan",
+                "statuses": [],
+                "items": [{
+                    "id": "a",
+                    "kind": "Issue",
+                    "title": "a",
+                    "reference": "me/app#4",
+                    "closed": closed,
+                }],
+            },
+            "hidden_items": 0,
+            "loaded_at": "2027-03-10T08:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn a_load_from_before_an_issue_closed_does_not_open_it_again(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        // Nothing listens there, and nothing here waits for an answer.
+        let github = GitHub::with_urls("client-1", "http://127.0.0.1:9", "http://127.0.0.1:9");
+        let today = jiff::civil::date(2027, 3, 10);
+        let session = cx.new(|cx| Session::new(github, Files::default(), today, cx));
+        session.update(cx, |this, cx| {
+            let token = json!({
+                "access_token": "a",
+                "refresh_token": null,
+                "expires_at": null,
+                "private_items": false,
+            });
+            this.set_token(serde_json::from_value(token).unwrap(), cx);
+            this.chosen = vec![ProjectSummary {
+                id: ProjectId("P1".into()),
+                title: "Plan".into(),
+                owner: "me".into(),
+            }];
+            this.loaded = vec![plan(false)];
+            let issue = ItemId("a".into());
+            let closed = |this: &Session| this.loaded[0].project.items[0].closed;
+
+            this.reload(&ProjectId("P1".into()));
+            let early = this.next_load(cx).unwrap();
+            this.finish_state_check(&issue, Ok(Some(true)), cx);
+            assert!(closed(this));
+            let answer = Ok(plan(false));
+            this.finish_loading(
+                early.project,
+                early.moves_before,
+                early.states_before,
+                answer,
+                cx,
+            );
+            assert!(closed(this));
+
+            // A load that starts later knows better, for example that somebody
+            // opened the issue again.
+            this.reload(&ProjectId("P1".into()));
+            this.finish_state_check(&issue, Ok(Some(true)), cx);
+            let late = this.next_load(cx).unwrap();
+            let answer = Ok(plan(false));
+            this.finish_loading(
+                late.project,
+                late.moves_before,
+                late.states_before,
+                answer,
+                cx,
+            );
+            assert!(!closed(this));
+        });
     }
 }

@@ -318,6 +318,7 @@ fn a_project_loads_across_pages_with_dates_and_hidden_items() {
         "content": {
             "__typename": "Issue",
             "title": "Fix it",
+            "state": "CLOSED",
             "number": 7,
             "repository": {"nameWithOwner": "me/app"},
             "assignees": {"nodes": [{"login": "ada"}, null]},
@@ -357,6 +358,7 @@ fn a_project_loads_across_pages_with_dates_and_hidden_items() {
     assert_eq!(issue.reference.as_deref(), Some("me/app#7"));
     assert_eq!(issue.assignees, ["ada"]);
     assert_eq!(issue.labels, ["bug"]);
+    assert!(issue.closed && !draft.closed);
     assert_eq!(issue.status, Some(StatusId("s2".into())));
     assert_eq!(
         issue.dates,
@@ -370,6 +372,61 @@ fn a_project_loads_across_pages_with_dates_and_hidden_items() {
         (draft.kind, draft.status.as_ref(), draft.dates),
         (ItemKind::Draft, None, None)
     );
+}
+
+fn content(kind: &str, state: &str) -> Value {
+    json!({
+        "__typename": kind,
+        "title": "One",
+        "state": state,
+        "number": 1,
+        "repository": {"nameWithOwner": "me/app"},
+        "assignees": {"nodes": []},
+        "labels": null,
+        "issueFieldValues": null,
+    })
+}
+
+#[test]
+fn a_merged_pull_request_counts_as_closed() {
+    let cases = [
+        ("Issue", "OPEN", false),
+        ("Issue", "CLOSED", true),
+        ("PullRequest", "OPEN", false),
+        ("PullRequest", "CLOSED", true),
+        ("PullRequest", "MERGED", true),
+    ];
+    for (kind, state, closed) in cases {
+        let content = content(kind, state);
+        let node = json!({
+            "id": "i1", "status": null, "fieldValues": {"nodes": []}, "content": content,
+        });
+        let item = json!({"__typename": "ProjectV2Item", "content": content});
+        let server = stand_in(vec![
+            (200, "", page(None, vec![node])),
+            (200, "", json!({"data": {"node": item}})),
+        ]);
+        let project = ProjectId("P1".into());
+        let loaded = server.github.load_project(&token(), &project).unwrap();
+        assert_eq!(loaded.project.items[0].closed, closed, "{kind} {state}");
+        let now = server.github.item_closed(&token(), &ItemId("i1".into()));
+        assert_eq!(now.unwrap(), Some(closed), "{kind} {state}");
+        assert!(server.request(1).contains("i1"));
+    }
+}
+
+#[test]
+fn an_item_without_an_issue_in_sight_is_neither_open_nor_closed() {
+    let draft = json!({"__typename": "DraftIssue"});
+    for node in [
+        json!({"__typename": "ProjectV2Item", "content": draft}),
+        json!({"__typename": "ProjectV2Item", "content": null}),
+        Value::Null,
+    ] {
+        let server = stand_in(vec![(200, "", json!({"data": {"node": node}}))]);
+        let closed = server.github.item_closed(&token(), &ItemId("i1".into()));
+        assert_eq!(closed.unwrap(), None, "{node}");
+    }
 }
 
 #[test]

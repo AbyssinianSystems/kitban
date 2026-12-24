@@ -62,6 +62,7 @@ mod tests {
                     }),
                     assignees: vec![],
                     labels: vec![],
+                    closed: false,
                 })
                 .collect(),
         }
