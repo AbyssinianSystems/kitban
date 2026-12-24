@@ -1,0 +1,28 @@
+# Takes effect only from main. Point target-branch at each new release branch.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: release/0.1
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      # GPUI breaks between releases, so it gets its own pull request.
+      cargo-minor:
+        exclude-patterns: ['gpui*']
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: release/0.1
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ['*']
