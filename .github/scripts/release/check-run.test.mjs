@@ -117,3 +117,16 @@ test("the checks it posts are the ones CI leaves out on the release pull request
     .sort();
   assert.deepEqual(posted, required);
 });
+
+test("files are taken by name and built without a cache", () => {
+  assert.doesNotMatch(workflow, /pattern:|merge-multiple|rust-cache/);
+  for (const name of ["ready", "verify", "publish"]) {
+    for (const os of ["windows-latest", "ubuntu-24.04", "macos-latest"]) assert.ok(job(name).includes(`name: kitban-${os}\n`), `${name}: ${os}`);
+  }
+});
+
+test("the plan's notes stay out of the pull request, where text can close issues", () => {
+  const cut = readFileSync(new URL("./cut.mjs", import.meta.url), "utf8");
+  const body = cut.slice(cut.indexOf("const body = ["), cut.indexOf("].filter(Boolean)"));
+  assert.doesNotMatch(body.replace(/^\s*\/\/.*$/gm, ""), /\bnotes\b,/);
+});

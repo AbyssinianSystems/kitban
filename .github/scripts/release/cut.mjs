@@ -80,8 +80,9 @@ const title = `chore(release): ${version}`;
 const body = [
   `Releases ${tag} from \`${branch}\`. A draft until the maintainer runs Release in \`publish\` mode with run ID ${env.GITHUB_RUN_ID}, which merges it and then tags it.`,
   "Do not merge it by hand or squash it: the tag goes on this branch's own commit. Do not push to this branch. A new commit would not be the one that was built and tested.",
-  "The Windows, Linux and macOS checks are posted by that run when its builds and tests pass.",
-  notes,
+  // Not the notes: they come from the job that ran the branch's release config,
+  // and text here can close issues. They go in the draft release, which cannot.
+  `The Windows, Linux and macOS checks are posted by that run when its builds and tests pass. Its summary has the release notes: ${env.GITHUB_SERVER_URL ?? "https://github.com"}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`,
   closes.map((n) => `Closes #${n}`).join("\n"),
 ].filter(Boolean).join("\n\n");
 // A pull request opened with the workflow's own token gets no checks, so it takes the release app's token.

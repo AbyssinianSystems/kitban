@@ -271,10 +271,7 @@ jobs:
         with:
           ref: ${{ needs.cut.outputs.sha }}
           persist-credentials: false
-      # Read only: what a release run builds is never kept for later runs.
-      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
-        with:
-          save-if: false
+      # No cache: the files that ship are built from nothing but this commit.
       - name: Install Linux libraries
         if: runner.os == 'Linux'
         run: >
@@ -337,15 +334,24 @@ jobs:
       SHA: ${{ needs.cut.outputs.sha }}
       TAG: ${{ needs.cut.outputs.tag }}
     steps:
+      # By name, one for each system: nothing else this run kept is taken.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: kitban-windows-latest
           path: dist
-          pattern: kitban-*
-          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kitban-ubuntu-24.04
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kitban-macos-latest
+          path: dist
       - name: Check the archives
         working-directory: dist
         run: |
           sha256sum -c ./*.sha256
+          [[ "$(find . -type f | wc -l)" == 6 ]] || { echo "::error::Expected three archives and their checksums, found:"; ls; exit 1; }
           for target in x86_64-pc-windows-msvc.zip x86_64-unknown-linux-gnu.tar.gz aarch64-apple-darwin.tar.gz; do
             [[ -f "kitban-$TAG-$target" ]] || { echo "::error::No archive for $target"; exit 1; }
           done
@@ -423,11 +429,23 @@ jobs:
       - name: That run was started on main, from a commit on main
         if: steps.info.outputs.mode == 'release'
         run: node .github/scripts/release/check-run.mjs origin "$RUN_ID"
+      # By name, one for each system: nothing else the first run kept is taken.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: kitban-windows-latest
           path: dist
-          pattern: kitban-*
-          merge-multiple: true
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kitban-ubuntu-24.04
+          path: dist
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kitban-macos-latest
+          path: dist
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
       - name: Its files are still there
@@ -507,11 +525,23 @@ jobs:
       SHA: ${{ needs.verify.outputs.sha }}
       TAG: ${{ needs.verify.outputs.tag }}
     steps:
+      # By name, one for each system: nothing else the first run kept is taken.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: kitban-windows-latest
           path: dist
-          pattern: kitban-*
-          merge-multiple: true
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kitban-ubuntu-24.04
+          path: dist
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kitban-macos-latest
+          path: dist
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
