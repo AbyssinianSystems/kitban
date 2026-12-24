@@ -14,7 +14,7 @@ fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<BoardView>) {
     cx.update(gpui_kit::init);
     let mut view = None;
     let window = cx.open_window(size(px(1280.), px(720.)), |window, cx| {
-        let board = cx.new(|_| BoardView::new(sample_workspace(TODAY), true));
+        let board = cx.new(|_| BoardView::new(sample_workspace(TODAY)));
         view = Some(board.clone());
         Root::new(board, window, cx)
     });

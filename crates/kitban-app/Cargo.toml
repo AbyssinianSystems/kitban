@@ -12,6 +12,7 @@ name = "kitban"
 path = "src/main.rs"
 
 [dependencies]
+async-channel = "2"
 dirs = "6"
 gpui-kit.workspace = true
 jiff.workspace = true

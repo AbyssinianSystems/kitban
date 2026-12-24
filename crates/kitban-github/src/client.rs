@@ -20,6 +20,8 @@ pub enum Error {
     RateLimited,
     #[error("GitHub answered with status {0}")]
     Status(u16),
+    #[error("The project's status field has not loaded yet")]
+    NoStatusField,
     #[error("GitHub refused the request: {0}")]
     Refused(String),
     #[error("GitHub sent an answer Kitban does not understand: {0}")]

@@ -3,7 +3,9 @@
 mod stand_in;
 
 use jiff::{SignedDuration, Timestamp, civil::date};
-use kitban_core::{DateSource, DateSpan, ItemKind, ProjectId, StatusId};
+use kitban_core::{
+    DateSource, DateSpan, ItemId, ItemKind, Move, ProjectId, StatusChange, StatusId,
+};
 use kitban_github::{Access, Error, Poll, Token};
 use serde_json::{Value, json};
 use stand_in::stand_in;
@@ -40,7 +42,7 @@ fn sign_in_waits_slows_down_and_then_returns_an_expiring_token() {
             json!({"access_token": "a", "refresh_token": "r", "expires_in": 28800, "token_type": "bearer"}),
         ),
     ]);
-    let mut code = server.github.start_sign_in(Access::Boards).unwrap();
+    let mut code = server.github.start_sign_in(Access::default()).unwrap();
     assert_eq!(code.user_code, "ABCD-1234");
     assert!(server.request(0).contains("client_id=client-1"));
     assert!(
@@ -74,7 +76,7 @@ fn sign_in_reports_a_refusal_and_an_expired_code() {
         (200, "", json!({"error": "access_denied"})),
         (200, "", json!({"error": "expired_token"})),
     ]);
-    let mut code = server.github.start_sign_in(Access::PrivateItems).unwrap();
+    let mut code = server.github.start_sign_in(Access::default()).unwrap();
     let mut poll = || server.github.poll_sign_in(&mut code).err().unwrap();
     assert!(matches!(poll(), Error::AccessDenied));
     assert!(matches!(poll(), Error::CodeExpired));
@@ -86,6 +88,158 @@ fn a_dead_refresh_token_means_signing_in_again() {
     let error = server.github.refresh(&token()).unwrap_err();
     assert!(matches!(error, Error::Unauthorized));
     assert!(server.request(0).contains("refresh_token=secret-refresh"));
+}
+
+#[test]
+fn a_sign_in_asks_for_and_reports_the_access_it_needs() {
+    for (private_items, move_items, scopes, granted) in [
+        (
+            false,
+            false,
+            "read:project read:org offline_access",
+            "read:project,read:org",
+        ),
+        (
+            true,
+            false,
+            "read:project read:org offline_access repo",
+            "read:project,repo",
+        ),
+        (
+            false,
+            true,
+            "project read:org offline_access",
+            "project,read:org",
+        ),
+        (
+            true,
+            true,
+            "project read:org offline_access repo",
+            "project,repo",
+        ),
+    ] {
+        let access = Access {
+            private_items,
+            move_items,
+        };
+        let server = stand_in(vec![
+            (200, "", code()),
+            (200, "", json!({"access_token": "a", "scope": granted})),
+        ]);
+        let mut code = server.github.start_sign_in(access).unwrap();
+        let asked = server
+            .request(0)
+            .replace("%3A", ":")
+            .replace('+', " ")
+            .replace("%20", " ");
+        assert!(asked.ends_with(&format!("scope={scopes}")), "{asked}");
+        let Ok(Poll::Approved(token)) = server.github.poll_sign_in(&mut code) else {
+            panic!("the poll grants a token");
+        };
+        assert_eq!(token.access(), access);
+    }
+}
+
+#[test]
+fn a_sign_in_kept_from_before_moves_cannot_move() {
+    assert_eq!(token().access(), Access::default());
+}
+
+#[test]
+fn a_refresh_keeps_the_access_unless_github_names_another() {
+    let access = Access {
+        private_items: true,
+        move_items: true,
+    };
+    let mut kept = serde_json::to_value(token()).unwrap();
+    kept["private_items"] = true.into();
+    kept["move_items"] = true.into();
+    let kept: Token = serde_json::from_value(kept).unwrap();
+    let server = stand_in(vec![
+        (200, "", json!({"access_token": "b", "scope": ""})),
+        (
+            200,
+            "",
+            json!({"access_token": "c", "scope": "read:project"}),
+        ),
+    ]);
+    assert_eq!(server.github.refresh(&kept).unwrap().access(), access);
+    assert_eq!(
+        server.github.refresh(&kept).unwrap().access(),
+        Access::default()
+    );
+}
+
+fn change(status: Option<StatusChange>, after: Option<&str>) -> Move {
+    Move {
+        project: ProjectId("P1".into()),
+        item: ItemId("i1".into()),
+        status,
+        after: after.map(|after| ItemId(after.into())),
+    }
+}
+
+#[test]
+fn a_move_sends_the_status_and_the_place_together() {
+    let done = || (200, "", json!({"data": {}}));
+    let server = stand_in(vec![done(), done(), done()]);
+    let status = StatusChange::Set(StatusId("s2".into()));
+    for (change, field) in [
+        (change(Some(status), Some("i2")), Some("F1")),
+        (change(Some(StatusChange::Clear), None), Some("F1")),
+        (change(None, Some("i2")), None),
+    ] {
+        server.github.move_item(&token(), &change, field).unwrap();
+    }
+    let sent = |index: usize| -> Value {
+        let request = server.request(index);
+        serde_json::from_str(&request[request.find('{').unwrap()..]).unwrap()
+    };
+    assert_eq!(sent(0)["operationName"], "SetStatus");
+    assert_eq!(
+        sent(0)["variables"],
+        json!({"project": "P1", "item": "i1", "after": "i2", "field": "F1", "status": "s2"})
+    );
+    assert_eq!(sent(1)["operationName"], "ClearStatus");
+    assert_eq!(
+        sent(1)["variables"],
+        json!({"project": "P1", "item": "i1", "after": null, "field": "F1"})
+    );
+    assert_eq!(sent(2)["operationName"], "PlaceItem");
+    assert_eq!(
+        sent(2)["variables"],
+        json!({"project": "P1", "item": "i1", "after": "i2"})
+    );
+}
+
+#[test]
+fn a_move_that_github_only_half_made_is_a_failure() {
+    let server = stand_in(vec![(
+        200,
+        "",
+        json!({
+            "data": {
+                "updateProjectV2ItemFieldValue": {"clientMutationId": null},
+                "updateProjectV2ItemPosition": null,
+            },
+            "errors": [{"message": "No such item"}],
+        }),
+    )]);
+    let status = Some(StatusChange::Set(StatusId("s2".into())));
+    let error = server
+        .github
+        .move_item(&token(), &change(status, Some("gone")), Some("F1"))
+        .unwrap_err();
+    assert!(matches!(error, Error::Refused(message) if message == "No such item"));
+}
+
+#[test]
+fn a_status_cannot_change_before_its_field_has_loaded() {
+    let server = stand_in(vec![]);
+    let clear = change(Some(StatusChange::Clear), None);
+    let error = server.github.move_item(&token(), &clear, None).unwrap_err();
+    assert!(matches!(error, Error::NoStatusField));
+    assert_eq!(server.count(), 0);
 }
 
 #[test]
@@ -142,6 +296,7 @@ fn page(next: Option<&str>, nodes: Vec<Value>) -> Value {
         "title": "Plan",
         "field": {
             "__typename": "ProjectV2SingleSelectField",
+            "id": "F1",
             "options": [{"id": "s1", "name": "Todo"}, {"id": "s2", "name": "Done"}],
         },
         "items": {
@@ -193,6 +348,7 @@ fn a_project_loads_across_pages_with_dates_and_hidden_items() {
     assert!(server.request(1).contains("next-page"));
     assert_eq!(loaded.hidden_items, 1);
     assert_eq!(loaded.project.statuses.len(), 2);
+    assert_eq!(loaded.status_field.as_deref(), Some("F1"));
 
     let [issue, draft] = loaded.project.items.as_slice() else {
         panic!("both visible items load");

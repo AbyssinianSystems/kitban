@@ -12,6 +12,7 @@ mod sample;
 mod session;
 mod settings;
 mod settings_view;
+mod shared_token;
 mod shell;
 mod sidebar;
 pub mod theme;

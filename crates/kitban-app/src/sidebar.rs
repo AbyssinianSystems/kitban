@@ -178,7 +178,7 @@ impl Shell {
                 .text_size(px(13.))
                 .text_color(theme::TEXT_MUTED)
                 .child(format!("{count} {items} hidden by GitHub"))
-                .when(!progress.sees_private_items, |this| {
+                .when(!progress.access.private_items, |this| {
                     this.child(
                         Button::new("show-private")
                             .ghost()

@@ -7,6 +7,7 @@ query LoadProject($id: ID!, $after: String) {
       field(name: "Status") {
         __typename
         ... on ProjectV2SingleSelectField {
+          id
           options { id name }
         }
       }

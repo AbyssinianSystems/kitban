@@ -41,6 +41,10 @@ pub struct ProjectList {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct LoadedProject {
     pub project: Project,
+    /// The id of the field that holds the statuses, which moving an item takes.
+    /// Files kept by versions that could not move items lack it.
+    #[serde(default)]
+    pub status_field: Option<String>,
     /// Items GitHub withheld because this sign-in may not see them.
     pub hidden_items: usize,
     pub loaded_at: Timestamp,
@@ -102,6 +106,7 @@ impl GitHub {
             statuses: vec![],
             items: vec![],
         };
+        let mut status_field = None;
         let mut hidden_items = 0;
         let mut after = None;
         loop {
@@ -122,6 +127,7 @@ impl GitHub {
                 load_project::LoadProjectNodeOnProjectV2Field::ProjectV2SingleSelectField(field),
             ) = page.field
             {
+                status_field = Some(field.id);
                 project.statuses = field
                     .options
                     .into_iter()
@@ -144,6 +150,7 @@ impl GitHub {
         }
         Ok(LoadedProject {
             project,
+            status_field,
             hidden_items,
             loaded_at: Timestamp::now(),
         })

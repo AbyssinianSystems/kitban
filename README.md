@@ -6,7 +6,7 @@
 
 A desktop app for GitHub Projects, written in Rust with [GPUI Kit](https://github.com/longbridge/gpui-kit).
 
-Early prototype: sign in with GitHub, choose projects, and see their items on one board and one timeline. It is read-only for now. Without signing in you can look around with sample data.
+Early prototype: sign in with GitHub, choose projects, and see their items on one board and one timeline. Drag a card to change its status or its place, on the board and on GitHub. Without signing in you can look around with sample data.
 
 Narrow down the board and timeline by text, status, assignee, label or type, and turn projects on and off in the sidebar. Filters last until you clear them or close Kitban.
 
@@ -14,9 +14,11 @@ Projects often name the same step differently. Under **Settings**, send each sta
 
 The icons come in three sets, also under **Settings**: Cat, Solid and Color.
 
-Kitban first asks GitHub to read your projects and organizations. Items from private repositories stay hidden until you choose "Show private items", because GitHub has no read-only permission for those: granting it gives full access to your private repositories. The sign-in is kept in your system's credential store.
+Kitban first asks GitHub to read your projects and organizations. The first time you drag a card, it asks for permission to change your projects. If you decline, everything else keeps working. Items from private repositories stay hidden until you choose "Show private items", because GitHub has no read-only permission for those: granting it gives full access to your private repositories. The sign-in is kept in your system's credential store.
 
 Kitban remembers the projects you opened and shows them as they last loaded while it fetches changes, or when you are offline. That copy, private items included, is an unencrypted file in your user folder (`%LOCALAPPDATA%\kitban` on Windows). Signing out deletes it.
+
+A card you move shows its new place at once. If GitHub refuses the change or there is no connection, the card goes back and Kitban says why. Changes made offline are not kept for later, and closing Kitban right after a move can lose it.
 
 ## Run
 
@@ -34,7 +36,7 @@ sudo apt install gcc g++ clang libfontconfig-dev libwayland-dev \
 ## Layout
 
 - `crates/kitban-core`: projects, and the board and timeline that combine them, with no UI or network dependency
-- `crates/kitban-github`: signs in to GitHub and loads projects; `graphql/schema.graphql` is GitHub's published schema
+- `crates/kitban-github`: signs in to GitHub, loads projects and moves their items; `graphql/schema.graphql` is GitHub's published schema
 - `crates/kitban-app`: the desktop app
 - `assets/icon`: the application icon. `kitban-small.svg` is redrawn for 16 and 24 px
 - `assets/brand`: the AbyssinianSystems mark, and the cat drawn in the app
