@@ -194,14 +194,18 @@ impl SettingsFile {
     }
 }
 
-/// Writes a file beside the old one and swaps it in, so a crash cannot leave
-/// half a file.
+/// Writes a file beside the old one and swaps it in, so a crash or a power cut
+/// cannot leave half a file.
 pub(crate) fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
     let draft = path.with_extension("json.new");
-    fs::write(&draft, content)?;
+    let mut file = fs::File::create(&draft)?;
+    file.write_all(content)?;
+    // Some file systems can keep the rename but lose content not yet on disk.
+    file.sync_all()?;
+    drop(file);
     fs::rename(draft, path)
 }
 
@@ -253,5 +257,17 @@ mod tests {
         assert_eq!(read("settings.json.bad2"), "second");
         let files = fs::read_dir(folder.path()).unwrap().count();
         assert_eq!(files, 3, "the same content is copied once");
+    }
+
+    /// `/dev/null` takes the content but refuses to flush it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_flush_is_reported_and_keeps_the_old_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        fs::write(&path, "old").unwrap();
+        std::os::unix::fs::symlink("/dev/null", folder.path().join("settings.json.new")).unwrap();
+        assert!(replace(&path, b"new").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
     }
 }
