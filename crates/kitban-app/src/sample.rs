@@ -10,9 +10,12 @@ type SampleItem = (
     Option<u32>,
     &'static str,
     Option<(i64, i64)>,
+    &'static str,
+    &'static str,
 );
 
-/// Made-up data, used until the GitHub client exists. Dates are days from `today`.
+/// Made-up data to look around with. Dates are days from `today`, then come a label
+/// and an assignee, empty for none.
 pub fn sample_workspace(today: Date) -> Workspace {
     use ItemKind::{Draft, Issue, PullRequest};
     Workspace {
@@ -30,6 +33,8 @@ pub fn sample_workspace(today: Date) -> Workspace {
                         Some(4),
                         "Todo",
                         Some((2, 8)),
+                        "api",
+                        "theo",
                     ),
                     (
                         "picker",
@@ -38,6 +43,8 @@ pub fn sample_workspace(today: Date) -> Workspace {
                         Some(5),
                         "Todo",
                         Some((7, 12)),
+                        "board",
+                        "",
                     ),
                     (
                         "cache",
@@ -46,6 +53,8 @@ pub fn sample_workspace(today: Date) -> Workspace {
                         Some(6),
                         "Todo",
                         None,
+                        "board",
+                        "",
                     ),
                     (
                         "drag",
@@ -54,6 +63,8 @@ pub fn sample_workspace(today: Date) -> Workspace {
                         Some(3),
                         "In progress",
                         Some((-3, 1)),
+                        "board",
+                        "theo",
                     ),
                     (
                         "schema",
@@ -62,6 +73,8 @@ pub fn sample_workspace(today: Date) -> Workspace {
                         Some(2),
                         "In progress",
                         Some((-1, 5)),
+                        "api",
+                        "theo",
                     ),
                     (
                         "plan",
@@ -70,6 +83,8 @@ pub fn sample_workspace(today: Date) -> Workspace {
                         Some(1),
                         "Done",
                         Some((-9, -4)),
+                        "docs",
+                        "theo",
                     ),
                 ],
             ),
@@ -86,6 +101,8 @@ pub fn sample_workspace(today: Date) -> Workspace {
                         None,
                         "Todo",
                         Some((3, 14)),
+                        "content",
+                        "mara",
                     ),
                     (
                         "photos",
@@ -94,6 +111,8 @@ pub fn sample_workspace(today: Date) -> Workspace {
                         Some(12),
                         "In progress",
                         Some((-2, 3)),
+                        "content",
+                        "mara",
                     ),
                     (
                         "hosting",
@@ -102,6 +121,8 @@ pub fn sample_workspace(today: Date) -> Workspace {
                         Some(9),
                         "Done",
                         Some((-14, -7)),
+                        "infra",
+                        "mara",
                     ),
                 ],
             ),
@@ -117,6 +138,10 @@ fn project(
     statuses: &[&str],
     items: &[SampleItem],
 ) -> Project {
+    let some = |name: &str| match name {
+        "" => vec![],
+        name => vec![name.into()],
+    };
     let status_id = |name: &str| StatusId(format!("{title}/{name}"));
     Project {
         id: ProjectId(title.into()),
@@ -130,20 +155,22 @@ fn project(
             .collect(),
         items: items
             .iter()
-            .map(|(id, kind, title, number, status, days)| Item {
-                id: ItemId((*id).into()),
-                kind: *kind,
-                title: (*title).into(),
-                reference: number.map(|number| format!("{repository}#{number}")),
-                status: Some(status_id(status)),
-                dates: days.map(|(start, end)| DateSpan {
-                    start: today + start.days(),
-                    end: today + end.days(),
-                    source: DateSource::ProjectDates,
-                }),
-                assignees: vec![],
-                labels: vec![],
-            })
+            .map(
+                |(id, kind, title, number, status, days, label, assignee)| Item {
+                    id: ItemId((*id).into()),
+                    kind: *kind,
+                    title: (*title).into(),
+                    reference: number.map(|number| format!("{repository}#{number}")),
+                    status: Some(status_id(status)),
+                    dates: days.map(|(start, end)| DateSpan {
+                        start: today + start.days(),
+                        end: today + end.days(),
+                        source: DateSource::ProjectDates,
+                    }),
+                    assignees: some(assignee),
+                    labels: some(label),
+                },
+            )
             .collect(),
     }
 }

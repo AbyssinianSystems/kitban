@@ -1,6 +1,8 @@
 use crate::columns::{ColumnMap, normalized};
 use crate::{Card, ItemId, Project, ProjectId, Status, StatusId, Workspace};
 
+const NO_STATUS: &str = "No status";
+
 /// What makes statuses from different projects share a column: the name of the
 /// column the user's `ColumnMap` gives them, ignoring case and surrounding space.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -94,7 +96,7 @@ impl Workspace {
     /// Every column and its name: first the one for items without a status, then
     /// the others in the order projects first name them.
     pub(crate) fn all_columns(&self) -> Vec<(ColumnKey, &str)> {
-        let mut columns = vec![(ColumnKey::NoStatus, "No status")];
+        let mut columns = vec![(ColumnKey::NoStatus, NO_STATUS)];
         for status in self.projects.iter().flat_map(|project| &project.statuses) {
             let name = self.columns.column(&status.name);
             let key = ColumnKey::named(name);
@@ -103,6 +105,12 @@ impl Workspace {
             }
         }
         columns
+    }
+
+    /// The name of the column `card` is in.
+    pub fn column_name<'a>(&'a self, card: &Card<'a>) -> &'a str {
+        card.status()
+            .map_or(NO_STATUS, |status| self.columns.column(&status.name))
     }
 
     /// All projects on one board. The column for items without a status is left

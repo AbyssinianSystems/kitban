@@ -1,17 +1,20 @@
 use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, v_flex};
+use gpui_kit::component::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Div, Pixels, Point, ScrollHandle, SharedString, Size, TestSupportExt as _, Window, div,
-    point, px,
+    Div, Pixels, Point, ScrollHandle, SharedString, Size, TestSupportExt as _, Window, div, point,
+    px,
 };
 use jiff::{ToSpan as _, civil::Date};
-use kitban_core::{Card, DateSpan, Timeline};
+use kitban_core::{Card, DateSpan, Timeline, Workspace};
+
+use crate::card_parts::{Phase, days, number, status_glyph};
+use crate::theme;
 
 const DAY_WIDTH: f32 = 24.;
 const ROW_HEIGHT: f32 = 48.;
-const AXIS_HEIGHT: f32 = 28.;
-const LABEL_WIDTH: f32 = 316.;
+const AXIS_HEIGHT: f32 = 48.;
+const LABEL_WIDTH: f32 = 320.;
 
 /// The whole weeks the timeline spans, starting on a Monday.
 struct Axis {
@@ -37,6 +40,14 @@ impl Axis {
         width(days_between(self.start, day))
     }
 
+    /// The days in view, given how far the axis is scrolled and how wide it is.
+    fn days(&self, left: Pixels, view: Pixels) -> impl Iterator<Item = Date> {
+        let start = self.start;
+        let first = (left / px(DAY_WIDTH)) as i32;
+        let count = (view / px(DAY_WIDTH)) as i32 + 2;
+        (first..self.days.min(first + count)).map(move |day| start + i64::from(day).days())
+    }
+
     fn mondays(&self) -> impl Iterator<Item = Date> {
         let start = self.start;
         (0..self.days)
@@ -51,12 +62,6 @@ fn days_between(from: Date, to: Date) -> i32 {
 
 fn width(days: i32) -> Pixels {
     px(days as f32 * DAY_WIDTH)
-}
-
-/// One line of the timeline: a card, or the heading above those without dates.
-enum Row<'a> {
-    Card(&'a Card<'a>),
-    NoDates,
 }
 
 /// The timeline and where it is scrolled to.
@@ -74,18 +79,14 @@ impl TimelineView {
     /// while the bars scroll both ways.
     pub fn render(
         &mut self,
-        timeline: &Timeline,
+        workspace: &Workspace,
         today: Date,
         window: &Window,
-        cx: &App,
     ) -> impl IntoElement + use<> {
+        let timeline = &workspace.timeline();
         let view = window.viewport_size();
         let axis = Axis::new(timeline, today, (view.width / px(DAY_WIDTH)) as i32);
-        let mut rows: Vec<_> = timeline.dated.iter().map(Row::Card).collect();
-        if !timeline.undated.is_empty() {
-            rows.push(Row::NoDates);
-            rows.extend(timeline.undated.iter().map(Row::Card));
-        }
+        let rows: Vec<_> = timeline.dated.iter().chain(&timeline.undated).collect();
         let height = px(AXIS_HEIGHT + rows.len() as f32 * ROW_HEIGHT);
         // Unknown until first drawn, when the window is close enough.
         let shown = match self.scroll.bounds().size {
@@ -101,37 +102,50 @@ impl TimelineView {
         let count = (view.height / px(ROW_HEIGHT)) as usize + 2;
         let visible = || rows.iter().enumerate().skip(first).take(count);
 
-        let background = cx.theme().background;
-        let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
         let mondays: Vec<_> = axis.mondays().map(|day| (axis.x(day), day)).collect();
-        let lines = mondays.iter().map(|(x, _)| {
+        let weeks = mondays.iter().flat_map(|(x, _)| {
+            let band = || div().absolute().top_0().bottom_0();
+            let start = band().left(*x).border_l_1().border_color(theme::ELEVATED);
+            let weekend = band().left(*x + width(5)).w(width(2)).bg(theme::WEEKEND);
+            [start, weekend]
+        });
+        let shown_rows = visible().map(|(row, card)| {
+            let phase = Phase::of(workspace.column_name(card));
+            card_row(card, phase, row, &axis, -offset.x)
+        });
+        let week_names = mondays.iter().map(|(x, day)| {
             div()
                 .absolute()
-                .top_0()
-                .bottom_0()
+                .top(px(4.))
                 .left(*x)
-                .border_l_1()
-                .border_color(border)
-        });
-        let shown_rows = visible().map(|(row, content)| match content {
-            Row::Card(card) => card_row(card, row, &axis, -offset.x, cx).into_any_element(),
-            Row::NoDates => row_at(row)
-                .child(
-                    pinned(-offset.x, cx)
-                        .pt_4()
-                        .text_sm()
-                        .font_semibold()
-                        .child("No dates"),
-                )
-                .into_any_element(),
-        });
-        let dates = mondays.iter().map(|(x, day)| {
-            div()
-                .absolute()
-                .left(*x)
-                .pl_1()
+                .pl_2()
+                .text_size(px(13.))
+                .font_medium()
+                .text_color(theme::TEXT_SOFT)
                 .child(day.strftime("%b %-d").to_string())
+        });
+        let day_numbers = axis.days(-offset.x, view.width).map(|day| {
+            let number = div()
+                .min_w(px(20.))
+                .rounded(px(6.))
+                .text_center()
+                .text_size(px(11.))
+                .line_height(px(18.))
+                .child(day.day().to_string());
+            h_flex()
+                .absolute()
+                .bottom(px(4.))
+                .left(axis.x(day))
+                .w(px(DAY_WIDTH))
+                .justify_center()
+                .child(if day == today {
+                    number
+                        .bg(theme::TEAL)
+                        .text_color(theme::BACKGROUND)
+                        .font_semibold()
+                } else {
+                    number.text_color(theme::TEXT_MUTED)
+                })
         });
 
         let sheet = div()
@@ -139,14 +153,15 @@ impl TimelineView {
             .flex_none()
             .w(px(LABEL_WIDTH) + width(axis.days))
             .h(height)
+            .min_h_full()
             .child(
                 div()
                     .absolute()
                     .top_0()
                     .left(px(LABEL_WIDTH))
                     .w(width(axis.days))
-                    .h(height)
-                    .children(lines)
+                    .bottom_0()
+                    .children(weeks)
                     .child(
                         div()
                             .id("timeline-today")
@@ -156,8 +171,20 @@ impl TimelineView {
                             .bottom_0()
                             .left(axis.x(today))
                             .w(px(DAY_WIDTH))
-                            .bg(cx.theme().drop_target),
+                            .bg(theme::TEAL_TINT),
                     ),
+            )
+            // Hides the weeks beside the titles, also below the last one.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(-offset.x)
+                    .w(px(LABEL_WIDTH))
+                    .bg(theme::BACKGROUND)
+                    .border_r_1()
+                    .border_color(theme::LINE),
             )
             .children(shown_rows)
             .child(
@@ -169,12 +196,11 @@ impl TimelineView {
                     .left(px(LABEL_WIDTH))
                     .w(width(axis.days))
                     .h(px(AXIS_HEIGHT))
-                    .bg(background)
+                    .bg(theme::BACKGROUND)
                     .border_b_1()
-                    .border_color(border)
-                    .text_xs()
-                    .text_color(muted)
-                    .children(dates),
+                    .border_color(theme::LINE)
+                    .children(week_names)
+                    .children(day_numbers),
             )
             // Covers the titles and dates where they would cross.
             .child(
@@ -184,12 +210,17 @@ impl TimelineView {
                     .left(-offset.x)
                     .w(px(LABEL_WIDTH))
                     .h(px(AXIS_HEIGHT))
-                    .bg(background),
+                    .bg(theme::BACKGROUND)
+                    .border_b_1()
+                    .border_r_1()
+                    .border_color(theme::LINE),
             );
 
         div()
             .relative()
             .size_full()
+            .border_t_1()
+            .border_color(theme::LINE)
             .child(
                 div()
                     .id("timeline")
@@ -257,77 +288,98 @@ fn row_at(row: usize) -> Div {
         .h(px(ROW_HEIGHT))
 }
 
-/// The part of a line that stays at the left, hiding bars that scroll under it.
-fn pinned(left: Pixels, cx: &App) -> Div {
+/// A card's title and bar on one line, so the eye can follow it across.
+fn card_row(
+    card: &Card,
+    phase: Phase,
+    row: usize,
+    axis: &Axis,
+    left: Pixels,
+) -> impl IntoElement + use<> {
+    let id: SharedString = format!("row-{}", card.item.id.0).into();
+    let line = div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .w_full()
+        .h(px(1.))
+        .bg(theme::ELEVATED);
+    row_at(row)
+        .id(id.clone())
+        .test_support()
+        .group(id.clone())
+        .hover(|style| style.bg(theme::CARD))
+        .map(|this| match card.item.dates {
+            Some(dates) => this
+                .child(bar(card, phase, dates, axis))
+                .child(note(days(dates)).left(px(LABEL_WIDTH) + axis.x(dates.end) + width(1))),
+            // Stays in view, since it belongs to no day.
+            None => this.child(note("No dates".into()).left(left + px(LABEL_WIDTH + 4.))),
+        })
+        .child(label(card, phase, left).group_hover(id, |style| style.bg(theme::CARD)))
+        .child(line)
+}
+
+/// Text beside a bar.
+fn note(text: String) -> Div {
     div()
+        .absolute()
+        .top(px(14.))
+        .pl_2()
+        .whitespace_nowrap()
+        .text_xs()
+        .line_height(px(20.))
+        .text_color(theme::TEXT_MUTED)
+        .child(text)
+}
+
+/// The part of a line that stays at the left, hiding bars that scroll under it.
+fn label(card: &Card, phase: Phase, left: Pixels) -> impl InteractiveElement + IntoElement + use<> {
+    let id: SharedString = format!("title-{}", card.item.id.0).into();
+    h_flex()
+        .id(id)
+        .test_support()
         .absolute()
         .top_0()
         .left(left)
         .w(px(LABEL_WIDTH))
         .h_full()
-        .bg(cx.theme().background)
-        .border_r_1()
-        .border_color(cx.theme().border)
-}
-
-/// A card's title and bar on one band, so the eye can follow it across.
-fn card_row(
-    card: &Card,
-    row: usize,
-    axis: &Axis,
-    left: Pixels,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let id: SharedString = format!("row-{}", card.item.id.0).into();
-    let title_id: SharedString = format!("title-{}", card.item.id.0).into();
-    // See-through, so the week lines and today still show in the band.
-    let band = cx.theme().foreground.opacity(0.04);
-    let hovered = cx.theme().foreground.opacity(0.1);
-    let striped = row % 2 == 1;
-    row_at(row)
-        .id(id.clone())
-        .test_support()
-        .group(id.clone())
-        .when(striped, |this| this.bg(band))
-        .hover(|style| style.bg(hovered))
-        .children(card.item.dates.map(|dates| bar(card, dates, axis, cx)))
-        .child(
-            pinned(left, cx).child(
-                label(card, cx)
-                    .id(title_id)
-                    .test_support()
-                    .when(striped, |this| this.bg(band))
-                    .group_hover(id, |style| style.bg(hovered)),
-            ),
-        )
-}
-
-fn label(card: &Card, cx: &App) -> Div {
-    v_flex()
-        .size_full()
-        .pl_4()
+        .gap_3()
+        .pl_5()
         .pr_3()
-        .justify_center()
-        // Tight, so the two lines read as one card and not as separate rows.
+        .bg(theme::BACKGROUND)
+        .border_r_1()
+        .border_color(theme::LINE)
+        .child(status_glyph(phase))
         .child(
-            div()
-                .text_sm()
-                .line_height(px(20.))
-                .truncate()
-                .child(card.item.title.clone()),
-        )
-        .child(
-            div()
-                .text_xs()
-                .line_height(px(16.))
-                .truncate()
-                .text_color(cx.theme().muted_foreground)
-                .child(card.project.title.clone()),
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                // Tight, so the two lines read as one card and not as separate rows.
+                .child(
+                    div()
+                        .text_sm()
+                        .line_height(px(20.))
+                        .font_medium()
+                        .text_color(phase.ink())
+                        .truncate()
+                        .child(card.item.title.clone()),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_xs()
+                        .line_height(px(16.))
+                        .text_color(theme::TEXT_MUTED)
+                        .child(div().min_w_0().truncate().child(card.project.title.clone()))
+                        .children(number(card)),
+                ),
         )
 }
 
-fn bar(card: &Card, dates: DateSpan, axis: &Axis, cx: &App) -> impl IntoElement + use<> {
+fn bar(card: &Card, phase: Phase, dates: DateSpan, axis: &Axis) -> impl IntoElement + use<> {
     let id: SharedString = format!("bar-{}", card.item.id.0).into();
+    let (fill, edge) = phase.bar();
     // Both ends are whole days, so a one-day item is one day wide.
     let days = days_between(dates.start, dates.end) + 1;
     div()
@@ -338,6 +390,8 @@ fn bar(card: &Card, dates: DateSpan, axis: &Axis, cx: &App) -> impl IntoElement 
         .left(px(LABEL_WIDTH) + axis.x(dates.start))
         .w(width(days))
         .h(px(ROW_HEIGHT - 24.))
-        .rounded(cx.theme().radius)
-        .bg(cx.theme().primary)
+        .rounded(px(7.))
+        .border_1()
+        .border_color(edge)
+        .bg(fill)
 }
