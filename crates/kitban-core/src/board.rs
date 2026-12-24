@@ -92,6 +92,28 @@ pub struct Move {
     pub after: Option<ItemId>,
 }
 
+impl Project {
+    /// Makes a move that was worked out earlier, perhaps before this project was
+    /// loaded again. Does nothing if the item is gone.
+    pub fn apply(&mut self, change: &Move) {
+        let Some(index) = self.items.iter().position(|item| item.id == change.item) else {
+            return;
+        };
+        let mut moved = self.items.remove(index);
+        match &change.status {
+            Some(StatusChange::Set(id)) => moved.status = Some(id.clone()),
+            Some(StatusChange::Clear) => moved.status = None,
+            None => {}
+        }
+        let index = change
+            .after
+            .as_ref()
+            .and_then(|after| self.items.iter().position(|item| item.id == *after))
+            .map_or(0, |index| index + 1);
+        self.items.insert(index, moved);
+    }
+}
+
 impl Workspace {
     /// Every column and its name: first the one for items without a status, then
     /// the others in the order projects first name them.
@@ -157,7 +179,7 @@ impl Workspace {
     /// Returns `None`, leaving everything untouched, when the item or target is
     /// unknown, the item's project lacks the status, or nothing would change.
     pub fn move_item(&mut self, item: &ItemId, placement: &Placement) -> Option<Move> {
-        let (project_index, item_index) = self.locate(item)?;
+        let (project_index, _) = self.locate(item)?;
         let project = &self.projects[project_index];
         let board = self.board();
 
@@ -196,26 +218,14 @@ impl Workspace {
             return None;
         }
 
-        let items = &mut self.projects[project_index].items;
-        let mut moved = items.remove(item_index);
-        if !same_column {
-            moved.status = match &status {
-                StatusChange::Set(id) => Some(id.clone()),
-                StatusChange::Clear => None,
-            };
-        }
-        let index = after
-            .as_ref()
-            .and_then(|after| items.iter().position(|other| other.id == *after))
-            .map_or(0, |index| index + 1);
-        items.insert(index, moved);
-
-        Some(Move {
-            project: self.projects[project_index].id.clone(),
+        let change = Move {
+            project: project.id.clone(),
             item: item.clone(),
             status: (!same_column).then_some(status),
             after,
-        })
+        };
+        self.projects[project_index].apply(&change);
+        Some(change)
     }
 
     fn locate(&self, item: &ItemId) -> Option<(usize, usize)> {
@@ -445,6 +455,22 @@ mod tests {
             assert_eq!(workspace.move_item(&item(id), &placement), None);
             assert_eq!(workspace, original);
         }
+    }
+
+    #[test]
+    fn a_move_can_be_made_again_on_a_fresh_copy() {
+        let mut moved = workspace();
+        let mut copy = moved.projects[0].clone();
+        let change = moved.move_item(&item("b"), &end_of("Doing")).unwrap();
+        copy.apply(&change);
+        assert_eq!(copy, moved.projects[0]);
+        copy.apply(&change);
+        assert_eq!(copy, moved.projects[0], "twice is the same as once");
+
+        copy.items.retain(|other| other.id != item("b"));
+        let without = copy.clone();
+        copy.apply(&change);
+        assert_eq!(copy, without);
     }
 
     #[test]

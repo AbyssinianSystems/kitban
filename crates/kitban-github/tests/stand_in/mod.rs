@@ -58,6 +58,11 @@ pub fn stand_in(responses: Vec<(u16, &'static str, Value)>) -> StandIn {
 }
 
 impl StandIn {
+    /// How many requests came in.
+    pub fn count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+
     pub fn request(&self, index: usize) -> String {
         self.requests.lock().unwrap()[index].clone()
     }

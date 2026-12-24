@@ -9,10 +9,11 @@ use gpui_kit::{
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use kitban_core::{Filter, Workspace};
+use kitban_github::Access;
 
 use crate::assets::sleeping_cat;
 use crate::board_view::BoardView;
-use crate::controls::{other_button, warning_box};
+use crate::controls::{other_button, panel, warning_box};
 use crate::filter_bar::{FilterBar, FilterChanged};
 use crate::icons::IconSet;
 use crate::timeline_view::TimelineView;
@@ -46,8 +47,12 @@ pub struct Progress {
     pub failed: Vec<SharedString>,
     /// Items GitHub withheld from this sign-in.
     pub hidden_items: usize,
-    /// Whether it may already see private items, so asking again is no use.
-    pub sees_private_items: bool,
+    /// Cards that went back after a move, and why, in words for the user.
+    pub unmoved: Vec<SharedString>,
+    /// Whether the user moved a card without the permission it takes.
+    pub needs_permission: bool,
+    /// What this sign-in may already do, so asking again is no use.
+    pub access: Access,
     /// When the oldest of the projects shown was loaded.
     pub loaded_at: Option<Timestamp>,
 }
@@ -77,6 +82,10 @@ pub enum ShellEvent {
     ChooseProjects,
     Refresh,
     ShowPrivateItems,
+    /// Ask GitHub for the permission to move cards.
+    AllowMoves,
+    /// Go on without that permission.
+    StayReadOnly,
     /// The user changed which column a status goes in, or the icons.
     SettingsChanged,
 }
@@ -258,7 +267,7 @@ impl Shell {
             )
     }
 
-    /// What did not load or could not be kept, if anything.
+    /// What did not load, move or save, if anything.
     fn render_problems(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let (mut problems, can_retry) = match &self.source {
             Source::Sample => (vec![], false),
@@ -267,6 +276,9 @@ impl Shell {
                 !progress.failed.is_empty() && progress.loading == 0,
             ),
         };
+        if let Source::GitHub(progress) = &self.source {
+            problems.extend(progress.unmoved.clone());
+        }
         problems.extend(self.settings_error.clone());
         (!problems.is_empty()).then(|| {
             warning_box()
@@ -288,6 +300,49 @@ impl Shell {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ShellEvent::Refresh))),
                     )
                 })
+        })
+    }
+
+    /// Offers to ask for the permission a card move takes.
+    fn render_permission(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let Source::GitHub(progress) = &self.source else {
+            return None;
+        };
+        let button = |id, label, event: ShellEvent| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .label(label)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event)))
+        };
+        progress.needs_permission.then(|| {
+            panel()
+                .id("permission")
+                .test_support()
+                .flex_none()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .mx_5()
+                .mt_3()
+                .px(px(14.))
+                .py_2()
+                .text_sm()
+                .text_color(theme::TEXT_SOFT)
+                .child(div().flex_1().min_w(px(240.)).child(
+                    "Kitban can only read your projects, so the card went back. Allow changes on \
+                     GitHub, then drag it again.",
+                ))
+                .child(
+                    button("allow-moves", "Allow changes", ShellEvent::AllowMoves)
+                        .text_color(theme::TEAL_BRIGHT),
+                )
+                .child(button(
+                    "stay-read-only",
+                    "Stay read-only",
+                    ShellEvent::StayReadOnly,
+                ))
         })
     }
 
@@ -376,6 +431,7 @@ impl Render for Shell {
                             .min_w_0()
                             .h_full()
                             .children(self.render_problems(cx))
+                            .children(self.render_permission(cx))
                             .children(header)
                             .child(div().flex_1().min_h_0().w_full().child(content)),
                     ),

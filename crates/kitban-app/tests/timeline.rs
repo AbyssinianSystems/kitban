@@ -12,7 +12,7 @@ fn bars_line_up_with_their_dates_across_projects(cx: &mut TestAppContext) {
     let today = date(2027, 3, 10);
     let mut shell = None;
     let window = cx.open_window(size(px(1280.), px(720.)), |window, cx| {
-        let board = cx.new(|_| BoardView::new(sample_workspace(today), true));
+        let board = cx.new(|_| BoardView::new(sample_workspace(today)));
         let view = cx.new(|_| Shell::new(board, Source::Sample, today));
         shell = Some(view.clone());
         Root::new(view, window, cx)

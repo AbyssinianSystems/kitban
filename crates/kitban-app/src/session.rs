@@ -1,7 +1,6 @@
-use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -12,7 +11,7 @@ use gpui_kit::{
     AsyncApp, ClipboardItem, Context, Div, Entity, SharedString, Task, WeakEntity, Window, div, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use kitban_core::{ColumnMap, Workspace};
+use kitban_core::{ColumnMap, Move, ProjectId, Workspace};
 use kitban_github::{
     Access, DeviceCode, Error, GitHub, LoadedProject, Poll, ProjectList, ProjectSummary, Token,
 };
@@ -52,6 +51,21 @@ impl Files {
     }
 }
 
+/// A card the user moved, on its way to GitHub.
+struct PendingMove {
+    change: Move,
+    title: String,
+    status_field: Option<String>,
+}
+
+/// A project on its way from GitHub.
+struct Load {
+    project: ProjectSummary,
+    /// How many cards had been moved in the project when this started.
+    moves_before: usize,
+    result: Task<Result<LoadedProject, Error>>,
+}
+
 /// The window's content, from sign-in to open projects.
 pub struct Session {
     github: GitHub,
@@ -64,12 +78,29 @@ pub struct Session {
     back_up_settings: bool,
     today: Date,
     token: Option<Token>,
+    /// The same token for calls in the background. They refresh it under the
+    /// lock, because a second refresh of the same token would end the sign-in.
+    shared_token: Option<Arc<Mutex<Token>>>,
     stage: Stage,
     chosen: Vec<ProjectSummary>,
-    /// The chosen projects that have loaded, kept on screen while they reload.
+    /// The chosen projects as GitHub last had them, kept on screen while they
+    /// reload. `moves` come on top.
     loaded: Vec<LoadedProject>,
-    /// How many projects are still loading.
-    loading: usize,
+    /// Projects still loading, including those in `queue`.
+    loading: Vec<ProjectId>,
+    /// Projects no loader has started on. One with a card on its way to GitHub
+    /// waits here, because what loads meanwhile may be from before or after it.
+    queue: VecDeque<ProjectSummary>,
+    /// Moves GitHub has not confirmed. The first is on its way, and the others
+    /// follow one by one, because each may build on the one before.
+    moves: VecDeque<PendingMove>,
+    /// How many cards were moved in each project, to notice one that was moved
+    /// while its project loaded.
+    move_counts: HashMap<ProjectId, usize>,
+    /// Cards that went back, and why.
+    unmoved: Vec<SharedString>,
+    /// Whether the user moved a card without the permission it takes.
+    needs_permission: bool,
     failed: Vec<SharedString>,
     /// Shows `loaded`. Kept so that a refresh stays on the same screen.
     shell: Option<Entity<Shell>>,
@@ -77,6 +108,8 @@ pub struct Session {
     task: Task<()>,
     /// Loads projects alongside each other. Clearing it cancels them.
     loaders: Vec<Task<()>>,
+    /// Sends the first of `moves`.
+    mover: Task<()>,
 }
 
 enum Stage {
@@ -112,14 +145,21 @@ impl Session {
             back_up_settings,
             today,
             token: None,
+            shared_token: None,
             stage: Stage::Working("Checking your sign-in"),
             chosen,
             loaded: vec![],
-            loading: 0,
+            loading: vec![],
+            queue: VecDeque::new(),
+            moves: VecDeque::new(),
+            move_counts: HashMap::new(),
+            unmoved: vec![],
+            needs_permission: false,
             failed: vec![],
             shell: None,
             task: Task::ready(()),
             loaders: vec![],
+            mover: Task::ready(()),
         };
         session.restore(cx);
         session
@@ -146,7 +186,7 @@ impl Session {
     /// Continues with the sign-in from an earlier run, starting from the
     /// projects as they were then.
     pub fn resume(&mut self, token: Token, cx: &mut Context<Self>) {
-        self.token = Some(token);
+        self.set_token(token);
         if let Some(file) = &self.files.projects {
             self.loaded = file.load().loaded;
         }
@@ -166,16 +206,33 @@ impl Session {
         cx.notify();
     }
 
+    fn set_token(&mut self, token: Token) {
+        self.shared_token = Some(Arc::new(Mutex::new(token.clone())));
+        self.token = Some(token);
+    }
+
+    fn access(&self) -> Access {
+        self.token.as_ref().map(Token::access).unwrap_or_default()
+    }
+
+    /// Signs in, or asks an account that is signed in for more access.
     fn sign_in(&mut self, access: Access, cx: &mut Context<Self>) {
-        self.loaders.clear();
+        self.stop_loading();
         self.show(Stage::Working("Asking GitHub for a code"), cx);
         let github = self.github.clone();
         self.task = cx.spawn(async move |this, cx| {
             let result = approve(&this, github, access, cx).await;
             this.update(cx, |this, cx| match result {
                 Ok(token) => {
-                    this.keep(token, cx);
+                    this.store(&token, cx);
+                    this.set_token(token);
                     this.open_or_choose(cx);
+                }
+                // Asking for more access keeps the earlier sign-in.
+                Err(error) if this.token.is_some() => {
+                    this.open_projects(cx);
+                    this.report(format!("Kitban got no further access: {error}"));
+                    this.show_loaded(cx);
                 }
                 Err(error) => this.show(Stage::SignedOut(Some(error.to_string().into())), cx),
             })
@@ -183,14 +240,13 @@ impl Session {
         });
     }
 
-    /// Remembers a token, for this run and the next.
-    fn keep(&mut self, token: Token, cx: &mut Context<Self>) {
-        if let Ok(secret) = serde_json::to_vec(&token) {
+    /// Remembers a token for the next run.
+    fn store(&self, token: &Token, cx: &mut Context<Self>) {
+        if let Ok(secret) = serde_json::to_vec(token) {
             // Without a credential store the sign-in lasts until Kitban closes.
             cx.write_credentials(CREDENTIAL, "kitban", &secret)
                 .detach_and_log_err(cx);
         }
-        self.token = Some(token);
     }
 
     /// Forgets the account and everything kept from it.
@@ -207,15 +263,26 @@ impl Session {
     fn end_sign_in(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
         cx.delete_credentials(CREDENTIAL).detach_and_log_err(cx);
         self.token = None;
+        self.shared_token = None;
         self.loaded.clear();
-        self.loaders.clear();
+        self.stop_loading();
+        self.moves.clear();
+        self.mover = Task::ready(());
+        self.unmoved.clear();
+        self.needs_permission = false;
         self.shell = None;
         self.task = Task::ready(());
         self.show(Stage::SignedOut(reason), cx);
     }
 
-    fn list_projects(&mut self, cx: &mut Context<Self>) {
+    fn stop_loading(&mut self) {
         self.loaders.clear();
+        self.loading.clear();
+        self.queue.clear();
+    }
+
+    fn list_projects(&mut self, cx: &mut Context<Self>) {
+        self.stop_loading();
         self.show(Stage::Working("Finding your projects"), cx);
         self.request(
             |github, token| github.list_projects(token),
@@ -241,9 +308,9 @@ impl Session {
 
     /// Opens the chosen projects at once and fills them in as they load.
     fn open_projects(&mut self, cx: &mut Context<Self>) {
-        self.loaders.clear();
+        self.stop_loading();
         self.failed.clear();
-        self.loading = self.chosen.len();
+        self.loading = self.chosen.iter().map(|chosen| chosen.id.clone()).collect();
         self.loaded.retain(|loaded| {
             self.chosen
                 .iter()
@@ -271,7 +338,7 @@ impl Session {
             |this, result, cx| match result {
                 Ok(()) => this.start_loaders(cx),
                 Err(error) => {
-                    this.loading = 0;
+                    this.loading.clear();
                     this.report(this.explain(&error, "Your projects"));
                     this.show_loaded(cx);
                 }
@@ -281,45 +348,61 @@ impl Session {
     }
 
     fn start_loaders(&mut self, cx: &mut Context<Self>) {
-        let queue = Rc::new(RefCell::new(VecDeque::from(self.chosen.clone())));
-        self.loaders = (0..LOADERS)
-            .map(|_| {
-                let queue = queue.clone();
-                cx.spawn(async move |this, cx| {
-                    loop {
-                        let next = queue.borrow_mut().pop_front();
-                        let Some(project) = next else { break };
-                        let Ok(Some(load)) = this.update(cx, |this, cx| this.load(&project, cx))
-                        else {
-                            break;
-                        };
-                        let result = load.await;
-                        this.update(cx, |this, cx| this.finish_loading(&project, result, cx))
-                            .ok();
-                    }
-                })
-            })
-            .collect();
+        self.queue = self.chosen.clone().into();
+        self.loaders = (0..LOADERS).map(|_| Self::start_loader(cx)).collect();
     }
 
-    fn load(
-        &self,
-        project: &ProjectSummary,
-        cx: &Context<Self>,
-    ) -> Option<Task<Result<LoadedProject, Error>>> {
-        let token = self.token.clone()?;
-        let github = self.github.clone();
+    /// Loads projects from the queue until none is ready.
+    fn start_loader(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Ok(Some(load)) = this.update(cx, |this, cx| this.next_load(cx)) {
+                let Load {
+                    project,
+                    moves_before,
+                    result,
+                } = load;
+                let result = result.await;
+                this.update(cx, |this, cx| {
+                    this.finish_loading(project, moves_before, result, cx);
+                })
+                .ok();
+            }
+        })
+    }
+
+    /// Starts on a queued project that has no card on its way to GitHub.
+    fn next_load(&mut self, cx: &mut Context<Self>) -> Option<Load> {
+        let index = self.queue.iter().position(|project| {
+            let mut moves = self.moves.iter();
+            moves.all(|pending| pending.change.project != project.id)
+        })?;
+        let project = self.queue.remove(index)?;
         let id = project.id.clone();
-        Some(cx.background_spawn(async move { github.load_project(&token, &id) }))
+        let result = self.call(move |github, token| github.load_project(token, &id), cx)?;
+        Some(Load {
+            moves_before: self.move_count(&project.id),
+            project,
+            result,
+        })
+    }
+
+    fn move_count(&self, project: &ProjectId) -> usize {
+        self.move_counts.get(project).copied().unwrap_or_default()
     }
 
     fn finish_loading(
         &mut self,
-        project: &ProjectSummary,
+        project: ProjectSummary,
+        moves_before: usize,
         result: Result<LoadedProject, Error>,
         cx: &mut Context<Self>,
     ) {
-        self.loading -= 1;
+        if result.is_ok() && self.move_count(&project.id) != moves_before {
+            // It may show the moved card in its old place, twice or not at all.
+            self.queue.push_back(project);
+            return;
+        }
+        self.loading.retain(|loading| *loading != project.id);
         match result {
             Ok(loaded) => {
                 self.loaded
@@ -337,10 +420,110 @@ impl Session {
             }
             Err(error) => self.report(self.explain(&error, &project.title)),
         }
-        if self.loading == 0 {
+        if self.loading.is_empty() {
             self.keep_projects();
         }
         self.show_loaded(cx);
+    }
+
+    /// Sends a move the board already shows to GitHub.
+    fn move_card(&mut self, change: Move, cx: &mut Context<Self>) {
+        let access = self.access();
+        self.needs_permission = !access.move_items;
+        let project = self
+            .loaded
+            .iter()
+            .find(|loaded| loaded.project.id == change.project);
+        if let Some(loaded) = project
+            && access.move_items
+        {
+            let items = &loaded.project.items;
+            let item = items.iter().find(|item| item.id == change.item);
+            let pending = PendingMove {
+                title: item.map(|item| item.title.clone()).unwrap_or_default(),
+                status_field: loaded.status_field.clone(),
+                change,
+            };
+            *self
+                .move_counts
+                .entry(pending.change.project.clone())
+                .or_default() += 1;
+            if self.moves.is_empty() {
+                self.unmoved.clear();
+            }
+            self.moves.push_back(pending);
+            if self.moves.len() == 1 {
+                self.send_move(cx);
+            }
+        }
+        // Puts the card back if the move was not taken on.
+        self.show_loaded(cx);
+    }
+
+    /// Sends the first of the waiting moves.
+    fn send_move(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.moves.front() else {
+            return;
+        };
+        let change = pending.change.clone();
+        let status_field = pending.status_field.clone();
+        let Some(call) = self.call(
+            move |github, token| github.move_item(token, &change, status_field.as_deref()),
+            cx,
+        ) else {
+            return;
+        };
+        self.mover = cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| this.finish_move(result, cx))
+                .ok();
+        });
+    }
+
+    fn finish_move(&mut self, result: Result<(), Error>, cx: &mut Context<Self>) {
+        let Some(PendingMove { change, title, .. }) = self.moves.pop_front() else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                for loaded in &mut self.loaded {
+                    if loaded.project.id == change.project {
+                        loaded.project.apply(&change);
+                    }
+                }
+                if self.moves.is_empty() {
+                    self.keep_projects();
+                }
+            }
+            Err(error @ Error::Unauthorized) => {
+                return self.end_sign_in(Some(sign_in_again(&error)), cx);
+            }
+            Err(error) => {
+                // Later moves of the card started from where it no longer is.
+                self.moves
+                    .retain(|pending| pending.change.item != change.item);
+                self.unmoved
+                    .push(format!("\u{201c}{title}\u{201d} went back. {error}").into());
+                self.reload(&change.project);
+            }
+        }
+        self.send_move(cx);
+        if !self.queue.is_empty() {
+            // The project may have waited for this move.
+            self.loaders.push(Self::start_loader(cx));
+        }
+        self.show_loaded(cx);
+    }
+
+    /// Queues a project whose state on GitHub is unknown after a failed move.
+    fn reload(&mut self, project: &ProjectId) {
+        if self.loading.contains(project) {
+            return;
+        }
+        if let Some(chosen) = self.chosen.iter().find(|chosen| chosen.id == *project) {
+            self.loading.push(project.clone());
+            self.queue.push_back(chosen.clone());
+        }
     }
 
     /// Says why `what` did not load. Without a connection nothing does, so that
@@ -386,20 +569,30 @@ impl Session {
 
     fn show_loaded(&self, cx: &mut Context<Self>) {
         let Some(shell) = &self.shell else { return };
+        let mut projects: Vec<_> = self
+            .loaded
+            .iter()
+            .map(|loaded| loaded.project.clone())
+            .collect();
+        for PendingMove { change, .. } in &self.moves {
+            for project in &mut projects {
+                if project.id == change.project {
+                    project.apply(change);
+                }
+            }
+        }
         let workspace = Workspace {
-            projects: self
-                .loaded
-                .iter()
-                .map(|loaded| loaded.project.clone())
-                .collect(),
+            projects,
             columns: self.columns.clone(),
             ..Workspace::default()
         };
         let progress = Progress {
-            loading: self.loading,
+            loading: self.loading.len(),
             failed: self.failed.clone(),
             hidden_items: self.loaded.iter().map(|loaded| loaded.hidden_items).sum(),
-            sees_private_items: self.token.as_ref().is_some_and(Token::sees_private_items),
+            unmoved: self.unmoved.clone(),
+            needs_permission: self.needs_permission,
+            access: self.access(),
             loaded_at: self.loaded.iter().map(|loaded| loaded.loaded_at).min(),
         };
         shell.update(cx, |shell, cx| shell.update(workspace, progress, cx));
@@ -413,7 +606,13 @@ impl Session {
     ) -> Entity<Shell> {
         workspace.columns = self.columns.clone();
         let today = self.today;
-        let board = cx.new(|_| BoardView::new(workspace, source == Source::Sample));
+        let board = cx.new(|_| BoardView::new(workspace));
+        if source != Source::Sample {
+            cx.subscribe(&board, |this, _, change: &Move, cx| {
+                this.move_card(change.clone(), cx);
+            })
+            .detach();
+        }
         let shell = cx.new(|_| Shell::new(board, source, today));
         shell.update(cx, |shell, cx| {
             shell.set_settings_error(self.settings_error.clone(), cx);
@@ -423,8 +622,35 @@ impl Session {
                 this.show(Stage::SignedOut(None), cx);
             }
             ShellEvent::ChooseProjects => this.list_projects(cx),
-            ShellEvent::Refresh => this.open_projects(cx),
-            ShellEvent::ShowPrivateItems => this.sign_in(Access::PrivateItems, cx),
+            ShellEvent::Refresh => {
+                this.unmoved.clear();
+                this.open_projects(cx);
+            }
+            ShellEvent::ShowPrivateItems => {
+                let access = this.access();
+                this.sign_in(
+                    Access {
+                        private_items: true,
+                        ..access
+                    },
+                    cx,
+                );
+            }
+            ShellEvent::AllowMoves => {
+                this.needs_permission = false;
+                let access = this.access();
+                this.sign_in(
+                    Access {
+                        move_items: true,
+                        ..access
+                    },
+                    cx,
+                );
+            }
+            ShellEvent::StayReadOnly => {
+                this.needs_permission = false;
+                this.show_loaded(cx);
+            }
             ShellEvent::SettingsChanged => this.keep_settings(&shell, cx),
         })
         .detach();
@@ -459,46 +685,75 @@ impl Session {
         Ok(())
     }
 
-    /// Runs a blocking GitHub call off the UI thread, with a fresh token. `done`
-    /// gets every result except a rejected sign-in, which ends the sign-in.
+    /// Makes a GitHub call the work in progress, see [`Self::call`]. `done` gets
+    /// every result except a rejected sign-in, which ends the sign-in.
     fn request<T: Send + 'static>(
         &mut self,
         call: impl FnOnce(&GitHub, &Token) -> Result<T, Error> + Send + 'static,
         done: impl FnOnce(&mut Self, Result<T, Error>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(token) = self.token.clone() else {
+        let Some(call) = self.call(call, cx) else {
             return self.show(Stage::SignedOut(None), cx);
         };
-        let github = self.github.clone();
-        let work = cx.background_spawn(async move {
-            if !token.needs_refresh(Timestamp::now()) {
-                return (None, call(&github, &token));
-            }
-            match github.refresh(&token) {
-                Ok(token) => {
-                    let result = call(&github, &token);
-                    (Some(token), result)
-                }
-                Err(error) => (None, Err(error)),
-            }
-        });
         self.task = cx.spawn(async move |this, cx| {
-            let (refreshed, result) = work.await;
-            this.update(cx, |this, cx| {
-                // Keep it even if the call failed: the old one no longer works.
-                if let Some(token) = refreshed {
-                    this.keep(token, cx);
+            let result = call.await;
+            this.update(cx, |this, cx| match result {
+                Err(error @ Error::Unauthorized) => {
+                    this.end_sign_in(Some(sign_in_again(&error)), cx);
                 }
-                match result {
-                    Err(error @ Error::Unauthorized) => {
-                        this.end_sign_in(Some(sign_in_again(&error)), cx);
-                    }
-                    result => done(this, result, cx),
-                }
+                result => done(this, result, cx),
             })
             .ok();
         });
+    }
+
+    /// Runs a blocking GitHub call off the UI thread, with a fresh token.
+    /// Returns `None` when nobody is signed in.
+    fn call<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&GitHub, &Token) -> Result<T, Error> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<T, Error>>> {
+        let shared = self.shared_token.clone()?;
+        let github = self.github.clone();
+        let work = cx.background_spawn({
+            let shared = shared.clone();
+            async move {
+                let mut current = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut refreshed = None;
+                if current.needs_refresh(Timestamp::now()) {
+                    match github.refresh(&current) {
+                        Ok(fresh) => {
+                            refreshed = Some(fresh.clone());
+                            *current = fresh;
+                        }
+                        Err(error) => return (None, Err(error)),
+                    }
+                }
+                let token = current.clone();
+                // Lets other calls run alongside this one.
+                drop(current);
+                let result = call(&github, &token);
+                (refreshed, result)
+            }
+        });
+        Some(cx.spawn(async move |this, cx| {
+            let (refreshed, result) = work.await;
+            this.update(cx, |this, cx| {
+                // Keep it even if the call failed: the old one no longer works.
+                // After a new sign-in it is of no use.
+                let current = this.shared_token.as_ref();
+                if let Some(token) = refreshed
+                    && current.is_some_and(|current| Arc::ptr_eq(current, &shared))
+                {
+                    this.store(&token, cx);
+                    this.token = Some(token);
+                }
+            })
+            .ok();
+            result
+        }))
     }
 
     fn toggle(&mut self, project: &ProjectSummary, cx: &mut Context<Self>) {
@@ -532,7 +787,7 @@ impl Session {
                         main_button("sign-in")
                             .label("Sign in with GitHub")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.sign_in(Access::Boards, cx);
+                                this.sign_in(Access::default(), cx);
                             })),
                     )
                     .child(
@@ -546,8 +801,8 @@ impl Session {
                     ),
             )
             .child(div().max_w(px(400.)).text_color(theme::TEXT_MUTED).child(
-                "Kitban asks to read your projects and organizations. It changes nothing on \
-                 GitHub.",
+                "Kitban asks to read your projects and organizations. To move cards it asks for \
+                 more, the first time you drag one.",
             ))
     }
 
@@ -586,10 +841,16 @@ impl Session {
                             .child(short_address),
                     ),
             )
-            .when(access == Access::PrivateItems, |this| {
+            .when(access.move_items, |this| {
+                this.child(div().max_w(px(480.)).text_color(theme::TEXT_SOFT).child(
+                    "GitHub will ask you to give Kitban full access to your projects. Kitban only \
+                     changes the status and place of cards you drag.",
+                ))
+            })
+            .when(access.private_items, |this| {
                 this.child(warning_box().max_w(px(480.)).child(text(
                     "GitHub has no read-only option for private repositories, so it will ask you \
-                     to grant full access to them. Kitban only reads.",
+                     to grant full access to them. Kitban only reads them.",
                 )))
             })
             .child(
@@ -607,7 +868,7 @@ impl Session {
                     .child(other_button("cancel").label("Cancel").on_click(cx.listener(
                         |this, _, _, cx| {
                             this.task = Task::ready(());
-                            // Asking for private items keeps the earlier sign-in.
+                            // Asking for more access keeps the earlier sign-in.
                             if this.token.is_some() {
                                 this.open_projects(cx);
                             } else {

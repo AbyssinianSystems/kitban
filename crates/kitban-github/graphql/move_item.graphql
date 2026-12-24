@@ -1,0 +1,30 @@
+mutation PlaceItem($project: ID!, $item: ID!, $after: ID) {
+  updateProjectV2ItemPosition(input: { projectId: $project, itemId: $item, afterId: $after }) {
+    clientMutationId
+  }
+}
+
+mutation SetStatus($project: ID!, $item: ID!, $after: ID, $field: ID!, $status: String!) {
+  updateProjectV2ItemFieldValue(
+    input: {
+      projectId: $project
+      itemId: $item
+      fieldId: $field
+      value: { singleSelectOptionId: $status }
+    }
+  ) {
+    clientMutationId
+  }
+  updateProjectV2ItemPosition(input: { projectId: $project, itemId: $item, afterId: $after }) {
+    clientMutationId
+  }
+}
+
+mutation ClearStatus($project: ID!, $item: ID!, $after: ID, $field: ID!) {
+  clearProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field }) {
+    clientMutationId
+  }
+  updateProjectV2ItemPosition(input: { projectId: $project, itemId: $item, afterId: $after }) {
+    clientMutationId
+  }
+}

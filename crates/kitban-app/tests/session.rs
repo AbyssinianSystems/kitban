@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, SharedString, TestAppContext, WindowHandle, px, size};
+use gpui_kit::{AppContext as _, SharedString, TestAppContext, WindowHandle, point, px, size};
 use jiff::civil::date;
 use kitban_app::{Files, OpenProjects, ProjectsFile, Session, SettingsFile};
 use serde_json::{Value, json};
@@ -429,4 +429,339 @@ fn signing_in_again_reopens_the_chosen_projects(cx: &mut TestAppContext) {
     click(cx, window, "open-projects");
     sign_in(cx, window);
     assert!(shows(cx, window, "card-draft"));
+}
+
+/// A project with a status field and these cards, each with its status.
+fn plan(cards: &[(&str, &str)]) -> Value {
+    let cards: Vec<_> = cards
+        .iter()
+        .map(|(id, status)| {
+            json!({
+                "id": id,
+                "status": {"__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": status},
+                "fieldValues": {"nodes": []},
+                "content": {"__typename": "DraftIssue", "title": id, "assignees": {"nodes": []}},
+            })
+        })
+        .collect();
+    json!({"data": {"node": {
+        "__typename": "ProjectV2",
+        "id": "P1",
+        "title": "Plan",
+        "field": {
+            "__typename": "ProjectV2SingleSelectField",
+            "id": "F1",
+            "options": [{"id": "todo", "name": "Todo"}, {"id": "done", "name": "Done"}],
+        },
+        "items": {
+            "pageInfo": {"hasNextPage": false, "endCursor": null},
+            "nodes": cards,
+        },
+    }}})
+}
+
+/// `a` and `b` in Todo, `c` in Done.
+fn before() -> Value {
+    plan(&[("a", "todo"), ("b", "todo"), ("c", "done")])
+}
+
+type Answers = Vec<(u16, &'static str, Value)>;
+
+fn moved() -> (u16, &'static str, Value) {
+    (200, "", json!({"data": {}}))
+}
+
+fn refused() -> (u16, &'static str, Value) {
+    let body = json!({"data": null, "errors": [{"message": "Resource not accessible"}]});
+    (200, "", body)
+}
+
+/// Signs in with these scopes and opens [`before`], which takes four requests.
+/// The stand-in then gives `answers` and refuses connections after those.
+fn open_plan(
+    cx: &mut TestAppContext,
+    scope: &str,
+    answers: Answers,
+) -> (StandIn, WindowHandle<Root>) {
+    let mut all = vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-1", "scope": scope})),
+        (200, "", projects()),
+        (200, "", before()),
+    ];
+    all.extend(answers);
+    let server = stand_in(all);
+    let window = open(cx, &server);
+    sign_in(cx, window);
+    click(cx, window, "project-P1");
+    click(cx, window, "open-projects");
+    assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
+    (server, window)
+}
+
+const MAY_MOVE: &str = "project,read:org";
+
+/// Drags `card` onto the upper or lower part of `target`, without waiting for
+/// what follows.
+fn drag(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    card: &'static str,
+    target: &'static str,
+    at: f32,
+) {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let from = window.find(card).bounds().center();
+        let bounds = window.find(target).bounds();
+        let to = point(bounds.center().x, bounds.origin.y + bounds.size.height * at);
+        window.drag(from, to, cx);
+    })
+    .unwrap();
+}
+
+/// The columns on screen and their cards from top to bottom.
+fn board(cx: &mut TestAppContext, window: WindowHandle<Root>) -> Vec<String> {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        [("Todo", "column-Todo"), ("Done", "column-Done")]
+            .map(|(name, column)| {
+                let mut cards: Vec<_> = [("a", "card-a"), ("b", "card-b"), ("c", "card-c")]
+                    .into_iter()
+                    .filter_map(|(id, card)| {
+                        let card = window.within(column).try_find(card)?;
+                        Some((card.bounds().origin.y, id))
+                    })
+                    .collect();
+                cards.sort_by(|one, other| one.0.partial_cmp(&other.0).unwrap());
+                let cards: Vec<_> = cards.into_iter().map(|(_, id)| id).collect();
+                format!("{name}: {}", cards.join(" "))
+            })
+            .to_vec()
+    })
+    .unwrap()
+}
+
+fn problems(cx: &mut TestAppContext, window: WindowHandle<Root>) -> String {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let problems = window.try_find("problems");
+        problems.map_or(String::new(), |found| found.label().unwrap().to_owned())
+    })
+    .unwrap()
+}
+
+fn sent(server: &StandIn, index: usize) -> Value {
+    let request = server.request(index);
+    serde_json::from_str(&request[request.find('{').unwrap()..]).unwrap()
+}
+
+#[gpui_kit::test]
+fn the_first_drag_asks_for_permission_and_the_next_one_reaches_github(cx: &mut TestAppContext) {
+    let (server, window) = open_plan(
+        cx,
+        "read:project,read:org",
+        vec![
+            (200, "", code()),
+            (
+                200,
+                "",
+                json!({"access_token": "token-2", "scope": MAY_MOVE}),
+            ),
+            (200, "", before()),
+            moved(),
+        ],
+    );
+    assert!(server.request(0).contains("read%3Aproject"));
+
+    drag(cx, window, "card-a", "card-c", 0.8);
+    cx.run_until_parked();
+    assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
+    assert_eq!(server.count(), 4, "nothing is sent without permission");
+    click(cx, window, "stay-read-only");
+    assert!(!shows(cx, window, "permission"));
+
+    drag(cx, window, "card-a", "card-c", 0.8);
+    click(cx, window, "allow-moves");
+    assert!(!server.request(4).contains("read%3Aproject"));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert!(!shows(cx, window, "permission"));
+
+    drag(cx, window, "card-a", "card-c", 0.8);
+    cx.run_until_parked();
+    assert_eq!(board(cx, window), ["Todo: b", "Done: c a"]);
+    assert_eq!(problems(cx, window), "");
+    assert!(server.request(7).contains("token-2"));
+    assert_eq!(
+        sent(&server, 7)["variables"],
+        json!({"project": "P1", "item": "a", "after": "c", "field": "F1", "status": "done"})
+    );
+}
+
+#[gpui_kit::test]
+fn refusing_the_permission_keeps_the_board(cx: &mut TestAppContext) {
+    let (_, window) = open_plan(
+        cx,
+        "read:project",
+        vec![
+            (200, "", code()),
+            (200, "", json!({"error": "access_denied"})),
+            (200, "", before()),
+        ],
+    );
+    drag(cx, window, "card-a", "card-c", 0.8);
+    click(cx, window, "allow-moves");
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
+    assert!(problems(cx, window).contains("cancelled on GitHub"));
+}
+
+#[gpui_kit::test]
+fn a_new_place_in_a_column_is_kept_on_github(cx: &mut TestAppContext) {
+    let (server, window) = open_plan(cx, MAY_MOVE, vec![moved()]);
+    drag(cx, window, "card-b", "card-a", 0.2);
+    cx.run_until_parked();
+    assert_eq!(board(cx, window), ["Todo: b a", "Done: c"]);
+    assert_eq!(
+        sent(&server, 4)["variables"],
+        json!({"project": "P1", "item": "b", "after": null})
+    );
+}
+
+#[gpui_kit::test]
+fn a_move_github_refuses_goes_back_and_says_why(cx: &mut TestAppContext) {
+    let (server, window) = open_plan(cx, MAY_MOVE, vec![refused(), (200, "", before()), moved()]);
+    drag(cx, window, "card-a", "card-c", 0.8);
+    assert_eq!(board(cx, window), ["Todo: b", "Done: c a"], "shown at once");
+    cx.run_until_parked();
+    assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
+    let problem = problems(cx, window);
+    assert!(problem.contains("\u{201c}a\u{201d} went back"), "{problem}");
+    assert!(problem.contains("Resource not accessible"), "{problem}");
+    // Part of the move may have happened, so it looks again.
+    assert_eq!(server.count(), 6);
+
+    drag(cx, window, "card-a", "card-c", 0.8);
+    cx.run_until_parked();
+    assert_eq!(board(cx, window), ["Todo: b", "Done: c a"]);
+    assert_eq!(problems(cx, window), "");
+}
+
+#[gpui_kit::test]
+fn a_move_made_offline_goes_back_and_says_why(cx: &mut TestAppContext) {
+    let (_, window) = open_plan(cx, MAY_MOVE, vec![]);
+    drag(cx, window, "card-a", "card-c", 0.8);
+    cx.run_until_parked();
+    assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
+    let problem = problems(cx, window);
+    assert!(
+        problem.contains("went back. Could not reach GitHub"),
+        "{problem}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_refused_move_does_not_take_a_later_one_with_it(cx: &mut TestAppContext) {
+    let after = plan(&[("a", "todo"), ("c", "done"), ("b", "done")]);
+    let (server, window) = open_plan(cx, MAY_MOVE, vec![refused(), moved(), (200, "", after)]);
+    drag(cx, window, "card-a", "card-c", 0.8);
+    drag(cx, window, "card-b", "card-c", 0.8);
+    assert_eq!(board(cx, window), ["Todo: ", "Done: c b a"]);
+    cx.run_until_parked();
+    assert_eq!(board(cx, window), ["Todo: a", "Done: c b"]);
+    assert_eq!(sent(&server, 4)["variables"]["item"], "a");
+    assert_eq!(sent(&server, 5)["variables"]["item"], "b");
+}
+
+#[gpui_kit::test(iterations = 10)]
+fn a_refresh_during_a_move_waits_for_it(cx: &mut TestAppContext) {
+    let after = plan(&[("b", "todo"), ("c", "done"), ("a", "done")]);
+    let (server, window) = open_plan(cx, MAY_MOVE, vec![moved(), (200, "", after)]);
+    drag(cx, window, "card-a", "card-c", 0.8);
+    click(cx, window, "refresh");
+    assert_eq!(board(cx, window), ["Todo: b", "Done: c a"]);
+    assert_eq!(server.count(), 6);
+}
+
+#[gpui_kit::test(iterations = 10)]
+fn a_move_during_a_refresh_makes_it_load_again(cx: &mut TestAppContext) {
+    let after = plan(&[("b", "todo"), ("c", "done"), ("a", "done")]);
+    // The card in both places, as when it moves between two pages of a load.
+    let torn = plan(&[("a", "todo"), ("b", "todo"), ("c", "done"), ("a", "done")]);
+    let (server, window) = open_plan(
+        cx,
+        MAY_MOVE,
+        vec![(200, "", torn), moved(), (200, "", after)],
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("refresh", cx);
+    })
+    .unwrap();
+    // Until GitHub has answered but the answer has not arrived.
+    while server.count() < 5 {
+        assert!(cx.executor().tick());
+    }
+    drag(cx, window, "card-a", "card-c", 0.8);
+    while cx.executor().tick() {
+        assert_eq!(board(cx, window), ["Todo: b", "Done: c a"]);
+    }
+    assert_eq!(server.count(), 7);
+}
+
+#[gpui_kit::test(iterations = 10)]
+fn a_move_and_a_load_share_one_refreshed_sign_in(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let files = Files {
+        projects: Some(ProjectsFile::new(folder.path().join("projects.json"))),
+        ..Files::default()
+    };
+    let project: Value = json!({
+        "chosen": [{"id": "P1", "title": "Plan", "owner": "me"}],
+        "loaded": [{
+            "project": {
+                "id": "P1",
+                "title": "Plan",
+                "statuses": [{"id": "todo", "name": "Todo"}, {"id": "done", "name": "Done"}],
+                "items": [{"id": "a", "kind": "Draft", "title": "a", "status": "todo"}],
+            },
+            "status_field": "F1",
+            "hidden_items": 0,
+            "loaded_at": "2027-03-10T08:00:00Z",
+        }],
+    });
+    std::fs::write(folder.path().join("projects.json"), project.to_string()).unwrap();
+    let token = serde_json::from_value(json!({
+        "access_token": "expired",
+        "refresh_token": "once",
+        "expires_at": "2020-01-01T00:00:00Z",
+        "private_items": false,
+        "move_items": true,
+    }))
+    .unwrap();
+    // A refresh token works once, so a second refresh would end the sign-in.
+    let server = stand_in(vec![
+        (200, "", json!({"access_token": "fresh"})),
+        moved(),
+        (200, "", plan(&[("a", "done")])),
+    ]);
+    cx.update(gpui_kit::init);
+    let github = server.github.clone();
+    let window = cx.open_window(size(px(1280.), px(720.)), |window, cx| {
+        let session = cx.new(|cx| {
+            let mut session = Session::new(github, files, date(2027, 3, 10), cx);
+            session.resume(token, cx);
+            session
+        });
+        Root::new(session, window, cx)
+    });
+    drag(cx, window, "card-a", "column-Done", 0.5);
+    cx.run_until_parked();
+    assert_eq!(board(cx, window), ["Todo: ", "Done: a"]);
+    assert_eq!(problems(cx, window), "");
+    assert!(server.request(0).contains("refresh_token=once"));
+    assert!(server.request(1).contains("Bearer fresh"));
+    assert_eq!(server.count(), 3);
 }
