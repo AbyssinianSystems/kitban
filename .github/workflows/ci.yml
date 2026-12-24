@@ -35,6 +35,7 @@ jobs:
           clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev
           libx11-xcb-dev libssl-dev libzstd-dev libvulkan1
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Temporary (#49): -v names why a crate is built again.
+      - run: cargo clippy -v --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build -p kitban-app --locked
