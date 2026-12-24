@@ -281,6 +281,7 @@ mod tests {
                     dates: None,
                     assignees: vec![],
                     labels: vec![],
+                    closed: false,
                 })
                 .collect(),
         }

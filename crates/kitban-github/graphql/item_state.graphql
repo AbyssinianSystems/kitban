@@ -1,0 +1,12 @@
+query LoadItemState($id: ID!) {
+  node(id: $id) {
+    __typename
+    ... on ProjectV2Item {
+      content {
+        __typename
+        ... on Issue { state }
+        ... on PullRequest { state }
+      }
+    }
+  }
+}

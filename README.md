@@ -6,7 +6,7 @@
 
 A desktop app for GitHub Projects, written in Rust with [GPUI Kit](https://github.com/longbridge/gpui-kit).
 
-Early prototype: sign in with GitHub, choose projects, and see their items on one board and one timeline. Drag a card to change its status or its place, on the board and on GitHub. Drag a column by its header to reorder the board, which only this computer remembers. Without signing in you can look around with sample data.
+Early prototype: sign in with GitHub, choose projects, and see their items on one board and one timeline. Drag a card to change its status or its place, on the board and on GitHub. A card outside Done says "Closed" when its issue or pull request is closed. Drag a column by its header to reorder the board, which only this computer remembers. Without signing in you can look around with sample data.
 
 Narrow down the board and timeline by text, status, assignee, label or type, and turn projects on and off in the sidebar. Filters last until you clear them or close Kitban.
 

@@ -169,6 +169,7 @@ fn project(
                     }),
                     assignees: some(assignee),
                     labels: some(label),
+                    closed: false,
                 },
             )
             .collect(),

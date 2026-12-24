@@ -204,6 +204,7 @@ mod tests {
             dates: None,
             assignees: owned(assignees),
             labels: owned(labels),
+            closed: false,
         }
     }
 

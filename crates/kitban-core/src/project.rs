@@ -66,6 +66,10 @@ pub struct Item {
     pub assignees: Vec<String>,
     #[serde(default)]
     pub labels: Vec<String>,
+    /// Whether the issue or pull request is closed, which a merge also does.
+    /// Drafts never are. Files kept by versions that did not show it lack it.
+    #[serde(default)]
+    pub closed: bool,
 }
 
 /// An item together with the project it belongs to.

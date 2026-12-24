@@ -12,7 +12,7 @@ use gpui_kit::{
     WeakEntity, Window, div, px,
 };
 use jiff::{civil::Date, tz::TimeZone};
-use kitban_core::{ColumnMap, ColumnOrder, Move, ProjectId, Workspace};
+use kitban_core::{ColumnMap, ColumnOrder, ItemId, ItemKind, Move, ProjectId, Workspace};
 use kitban_github::{
     Access, DeviceCode, Error, GitHub, LoadedProject, Poll, ProjectList, ProjectSummary, Token,
 };
@@ -35,6 +35,11 @@ const CREDENTIAL: &str = "https://github.com/AbyssinianSystems/kitban";
 
 /// How many projects load at the same time.
 const LOADERS: usize = 6;
+
+/// How long to wait before each look at whether a move closed the card's issue.
+/// A project's own workflows can close it, which GitHub does about a second
+/// after it has answered the move. The second look is for when it takes longer.
+const STATE_CHECKS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(8)];
 
 /// Where Kitban keeps things on this computer. What has no file lasts until
 /// Kitban closes.
@@ -117,6 +122,9 @@ pub struct Session {
     loaders: Vec<Task<()>>,
     /// Sends the first of `moves`.
     mover: Task<()>,
+    /// Finds out whether the issues of cards that were moved are now closed. A
+    /// later move of the same card starts over.
+    state_checks: HashMap<ItemId, Task<()>>,
 }
 
 enum Stage {
@@ -169,6 +177,7 @@ impl Session {
             task: Task::ready(()),
             loaders: vec![],
             mover: Task::ready(()),
+            state_checks: HashMap::new(),
         };
         session.restore(cx);
         session
@@ -309,6 +318,7 @@ impl Session {
         self.loaded.clear();
         self.stop_loading();
         self.mover = Task::ready(());
+        self.state_checks.clear();
         self.unmoved.clear();
         self.needs_permission = false;
         self.shell = None;
@@ -535,6 +545,9 @@ impl Session {
                         loaded.project.apply(&change);
                     }
                 }
+                if change.status.is_some() {
+                    self.check_state(change.item, cx);
+                }
                 if self.moves.is_empty() {
                     self.keep_projects();
                 }
@@ -555,6 +568,65 @@ impl Session {
             self.loaders.push(Self::start_loader(cx));
         }
         self.show_loaded(cx);
+    }
+
+    /// Finds out whether a move closed the card's issue, or opened it again.
+    fn check_state(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        let mut items = self.loaded.iter().flat_map(|loaded| &loaded.project.items);
+        if items.any(|item| item.id == id && item.kind == ItemKind::Draft) {
+            return;
+        }
+        self.state_checks.retain(|_, check| !check.is_ready());
+        let item = id.clone();
+        let check = cx.spawn(async move |this, cx| {
+            for wait in STATE_CHECKS {
+                cx.background_executor().timer(wait).await;
+                let id = item.clone();
+                let call = this.update(cx, |this, cx| {
+                    this.call(move |github, token| github.item_closed(token, &id), cx)
+                });
+                let Ok(Some(call)) = call else { return };
+                let result = call.await;
+                this.update(cx, |this, cx| this.finish_state_check(&item, result, cx))
+                    .ok();
+            }
+        });
+        self.state_checks.insert(id, check);
+    }
+
+    fn finish_state_check(
+        &mut self,
+        id: &ItemId,
+        result: Result<Option<bool>, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let closed = match result {
+            Ok(Some(closed)) => closed,
+            Err(error @ Error::Unauthorized) => {
+                return self.end_sign_in(Some(sign_in_again(&error)), cx);
+            }
+            // The move itself worked, and the next refresh brings the state too.
+            Ok(None) | Err(_) => return,
+        };
+        let items = || self.loaded.iter().flat_map(|loaded| &loaded.project.items);
+        let Some(item) = items().find(|item| item.id == *id) else {
+            return;
+        };
+        // The same issue can be on several of the open projects.
+        let reference = item.reference.clone();
+        let mut changed = false;
+        for loaded in &mut self.loaded {
+            for item in &mut loaded.project.items {
+                if item.reference == reference && item.closed != closed {
+                    item.closed = closed;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.keep_projects();
+            self.show_loaded(cx);
+        }
     }
 
     /// Queues a project whose state on GitHub is unknown after a failed move.

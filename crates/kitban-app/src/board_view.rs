@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use kitban_core::{Card, ColumnKey, ColumnPlacement, Filter, ItemId, Move, Placement, Workspace};
 
-use crate::card_parts::{Chip, Phase, assignees, days, number};
+use crate::card_parts::{Chip, Phase, assignees, closed_mark, days, number};
 use crate::icons::{KindIcon, StatusIcon};
 use crate::theme;
 
@@ -458,7 +458,10 @@ impl BoardView {
                 .child(Chip(label.clone().into()))
                 .when(more > 0, |this| this.child(format!("+{more}")))
         });
-        let footer = labels.is_some() || item.dates.is_some() || !item.assignees.is_empty();
+        // In a finished column it goes without saying.
+        let closed = item.closed && column.phase != Phase::Done;
+        let footer =
+            closed || labels.is_some() || item.dates.is_some() || !item.assignees.is_empty();
         let footer = footer.then(|| {
             h_flex()
                 .flex_wrap()
@@ -467,6 +470,10 @@ impl BoardView {
                 .gap(px(6.))
                 .text_xs()
                 .text_color(theme::TEXT_MUTED)
+                .when(closed, |this| {
+                    let mark = closed_mark().id(element_id("closed", &id.0));
+                    this.child(mark.test_support())
+                })
                 .children(labels)
                 .children(item.dates.map(|dates| div().flex_none().child(days(dates))))
                 .when(!item.assignees.is_empty(), |this| {

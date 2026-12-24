@@ -21,6 +21,13 @@ struct ListProjects;
 )]
 struct LoadProject;
 
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "graphql/schema.graphql",
+    query_path = "graphql/item_state.graphql"
+)]
+struct LoadItemState;
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ProjectSummary {
     pub id: ProjectId,
@@ -155,17 +162,40 @@ impl GitHub {
             loaded_at: Timestamp::now(),
         })
     }
+
+    /// Whether an item's issue or pull request is closed now. `None` for a
+    /// draft, and for an item that is gone or that this sign-in may not see.
+    pub fn item_closed(&self, token: &Token, id: &ItemId) -> Result<Option<bool>> {
+        use load_item_state::{
+            IssueState, LoadItemStateNode as Node,
+            LoadItemStateNodeOnProjectV2ItemContent as Content, PullRequestState,
+        };
+
+        let variables = load_item_state::Variables { id: id.0.clone() };
+        let Answer { data, .. } = self.query::<LoadItemState>(token, variables)?;
+        let Some(Node::ProjectV2Item(item)) = data.node else {
+            return Ok(None);
+        };
+        Ok(match item.content {
+            Some(Content::Issue(issue)) => Some(matches!(issue.state, IssueState::CLOSED)),
+            Some(Content::PullRequest(pull)) => Some(matches!(
+                pull.state,
+                PullRequestState::CLOSED | PullRequestState::MERGED
+            )),
+            Some(Content::DraftIssue) | None => None,
+        })
+    }
 }
 
 /// Converts an item, or returns `None` for one whose content GitHub withheld.
 fn item(node: load_project::LoadProjectNodeOnProjectV2ItemsNodes) -> Option<Item> {
     use load_project::{
-        LoadProjectNodeOnProjectV2ItemsNodesContent as Content,
+        IssueState, LoadProjectNodeOnProjectV2ItemsNodesContent as Content,
         LoadProjectNodeOnProjectV2ItemsNodesContentOnIssueIssueFieldValuesNodes as IssueValue,
         LoadProjectNodeOnProjectV2ItemsNodesContentOnIssueIssueFieldValuesNodesOnIssueFieldDateValueField as IssueField,
         LoadProjectNodeOnProjectV2ItemsNodesFieldValuesNodes as Value,
         LoadProjectNodeOnProjectV2ItemsNodesFieldValuesNodesOnProjectV2ItemFieldDateValueField as Field,
-        LoadProjectNodeOnProjectV2ItemsNodesStatus as StatusValue,
+        LoadProjectNodeOnProjectV2ItemsNodesStatus as StatusValue, PullRequestState,
     };
 
     let mut dates = ItemDates::default();
@@ -185,13 +215,14 @@ fn item(node: load_project::LoadProjectNodeOnProjectV2ItemsNodes) -> Option<Item
         }
     }
 
-    let (kind, title, reference, assignees, labels) = match node.content? {
+    let (kind, title, reference, assignees, labels, closed) = match node.content? {
         Content::DraftIssue(draft) => (
             ItemKind::Draft,
             draft.title,
             None,
             names(draft.assignees.nodes, |user| user.login),
             vec![],
+            false,
         ),
         Content::PullRequest(pull) => (
             ItemKind::PullRequest,
@@ -204,6 +235,10 @@ fn item(node: load_project::LoadProjectNodeOnProjectV2ItemsNodes) -> Option<Item
             names(pull.labels.and_then(|labels| labels.nodes), |label| {
                 label.name
             }),
+            matches!(
+                pull.state,
+                PullRequestState::CLOSED | PullRequestState::MERGED
+            ),
         ),
         Content::Issue(issue) => {
             let values = issue.issue_field_values.and_then(|values| values.nodes);
@@ -226,6 +261,7 @@ fn item(node: load_project::LoadProjectNodeOnProjectV2ItemsNodes) -> Option<Item
                 names(issue.labels.and_then(|labels| labels.nodes), |label| {
                     label.name
                 }),
+                matches!(issue.state, IssueState::CLOSED),
             )
         }
     };
@@ -244,6 +280,7 @@ fn item(node: load_project::LoadProjectNodeOnProjectV2ItemsNodes) -> Option<Item
         dates: dates.span(),
         assignees,
         labels,
+        closed,
     })
 }
 
