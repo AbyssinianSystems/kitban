@@ -420,10 +420,16 @@ fn wait_for_lock(
     }
 }
 
+/// Where a save of the file at `path` writes before it swaps. A failed save can
+/// leave it there.
+pub(crate) fn draft_of(path: &Path) -> PathBuf {
+    path.with_extension("json.new")
+}
+
 /// Has `write` fill a file beside the old one, and swaps it in if that worked. The
 /// caller holds the lock.
 fn replace_locked(path: &Path, write: impl FnOnce(fs::File) -> io::Result<()>) -> io::Result<()> {
-    let draft = path.with_extension("json.new");
+    let draft = draft_of(path);
     // One may be left from a crash. It may also be a link, and writing through
     // that would change another file.
     match fs::remove_file(&draft) {

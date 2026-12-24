@@ -1,11 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fs, io};
 
 use kitban_github::{LoadedProject, ProjectSummary};
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{LOCK_WAIT, replace};
+use crate::settings::{LOCK_WAIT, draft_of, replace};
 
 /// The projects the user opened, as kept between launches.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -50,11 +50,22 @@ impl ProjectsFile {
         replace(&self.path, &serde_json::to_vec(projects)?, self.lock_wait)
     }
 
+    /// Removes what was kept, with the draft a failed save can leave beside it,
+    /// which holds projects too. Tries both, and reports the first that stays.
     pub fn remove(&self) -> io::Result<()> {
-        match fs::remove_file(&self.path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            result => result,
+        let draft = remove(&draft_of(&self.path));
+        remove(&self.path).and(draft)
+    }
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            let problem = format!("{}: {error}", path.display());
+            Err(io::Error::new(error.kind(), problem))
         }
+        Ok(()) => Ok(()),
     }
 }
 
@@ -63,6 +74,46 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn removing_takes_the_draft_of_a_failed_save_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("projects.json");
+        let draft = folder.path().join("projects.json.new");
+        let file = ProjectsFile::new(&path);
+        file.remove().unwrap();
+
+        fs::write(&path, "{}").unwrap();
+        fs::write(&draft, "{}").unwrap();
+        file.remove().unwrap();
+        assert!(!path.exists() && !draft.exists());
+
+        fs::write(&draft, "{}").unwrap();
+        file.remove().unwrap();
+        assert!(!draft.exists());
+    }
+
+    #[test]
+    fn a_file_that_stays_is_reported_and_the_other_is_still_removed() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("projects.json");
+        let draft = folder.path().join("projects.json.new");
+        let file = ProjectsFile::new(&path);
+
+        // A folder cannot be removed as a file.
+        fs::create_dir(&draft).unwrap();
+        fs::write(&path, "{}").unwrap();
+        let problem = file.remove().unwrap_err().to_string();
+        assert!(problem.contains("projects.json.new"), "{problem}");
+        assert!(!path.exists());
+        fs::remove_dir(&draft).unwrap();
+
+        fs::create_dir(&path).unwrap();
+        fs::write(&draft, "{}").unwrap();
+        let problem = file.remove().unwrap_err().to_string();
+        assert!(problem.contains("projects.json:"), "{problem}");
+        assert!(!draft.exists());
+    }
 
     #[test]
     fn copies_that_save_at_once_do_not_mix_their_projects() {

@@ -3,7 +3,7 @@
 #[path = "../../kitban-github/tests/stand_in/mod.rs"]
 mod stand_in;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::base::Root;
@@ -810,6 +810,65 @@ fn projects_come_back_after_a_restart_even_offline(cx: &mut TestAppContext) {
     click(cx, window, "choose");
     click(cx, window, "sign-out");
     assert_eq!(file.load(), OpenProjects::default());
+}
+
+/// Signs in and opens a project, then signs out with `draft` where a save that
+/// failed after writing its draft leaves one. Gives the kept projects' path.
+fn sign_out_with_draft(
+    cx: &mut TestAppContext,
+    folder: &Path,
+    draft: impl FnOnce(&Path, &[u8]),
+) -> (WindowHandle<Root>, PathBuf) {
+    let path = folder.join("kitban/projects.json");
+    let files = Files {
+        projects: Some(ProjectsFile::new(&path)),
+        ..Files::default()
+    };
+    let server = stand_in(vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-1"})),
+        (200, "", projects()),
+        (200, "", project()),
+    ]);
+    let window = open_with(cx, &server, files);
+    sign_in(cx, window);
+    click(cx, window, "project-P1");
+    click(cx, window, "open-projects");
+    assert!(shows(cx, window, "card-draft"));
+    let kept = std::fs::read(&path).unwrap();
+    assert!(String::from_utf8_lossy(&kept).contains("P1"));
+
+    draft(&folder.join("kitban/projects.json.new"), &kept);
+    click(cx, window, "choose");
+    click(cx, window, "sign-out");
+    (window, path)
+}
+
+#[gpui_kit::test]
+fn signing_out_removes_the_draft_a_failed_save_left(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (window, path) = sign_out_with_draft(cx, folder.path(), |draft, kept| {
+        std::fs::write(draft, kept).unwrap();
+    });
+    assert!(!path.exists());
+    assert!(!folder.path().join("kitban/projects.json.new").exists());
+    assert!(!shows(cx, window, "sign-in-problem"));
+}
+
+#[gpui_kit::test]
+fn signing_out_says_when_a_leftover_draft_stays(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    // A folder cannot be removed as a file.
+    let (window, path) = sign_out_with_draft(cx, folder.path(), |draft, _| {
+        std::fs::create_dir(draft).unwrap();
+    });
+    assert!(!path.exists());
+    let problem = label(cx, window, "sign-in-problem");
+    assert!(
+        problem.starts_with("Your projects could not be removed from this computer: "),
+        "{problem}"
+    );
+    assert!(problem.contains("projects.json.new"), "{problem}");
 }
 
 #[gpui_kit::test]
