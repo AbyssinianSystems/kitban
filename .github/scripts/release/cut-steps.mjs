@@ -96,11 +96,32 @@ export function nextPatch(version) {
   return `${major}.${minor}.${patch + 1}`;
 }
 
+/** The title of a version's commit and of its pull request. */
+export const releaseTitle = (version) => `chore(release): ${version}`;
+
+/**
+ * The merged pull request that released `version`, out of those from its
+ * release/vX.Y.Z branch. The branch name is not enough: #14 came from
+ * release/v0.1.0 when that was the name of the open release branch.
+ */
+export const mergedRelease = (pulls, version) =>
+  pulls.find((pr) => pr.merged_at && pr.title === releaseTitle(version));
+
+/**
+ * The commit on main that carries `version`, if it was merged. A merge commit
+ * keeps the version commit as it was made, whatever its pull request was
+ * called by then. Work pull requests end in (#N), so they never match.
+ */
+export const versionOnMain = (git, version) =>
+  lines(git("log", "--format=%H %s", "origin/main"))
+    .find((line) => line.slice(line.indexOf(" ") + 1) === releaseTitle(version))
+    ?.split(" ")[0];
+
 /** Commits the version on top of HEAD and returns the new SHA. */
 export function commitVersion(git, root, version) {
   const files = setVersion(root, version);
   if (files.length) git("add", ...files);
   // Empty when the files already say so, as they do before the first release.
-  git("commit", "-q", "--allow-empty", "-m", `chore(release): ${version}`);
+  git("commit", "-q", "--allow-empty", "-m", releaseTitle(version));
   return git("rev-parse", "HEAD");
 }
