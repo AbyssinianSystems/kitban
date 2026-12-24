@@ -7,33 +7,58 @@ use gpui_kit::assets::IconNamed;
 use gpui_kit::prelude::*;
 use gpui_kit::{AssetSource, Image, ImageFormat, Img, Pixels, Result, SharedString, img, px};
 
+use crate::icons::IconSet;
+
+/// A glyph as one icon set draws it.
+#[derive(Clone, Copy)]
+pub struct Drawing {
+    pub set: IconSet,
+    pub glyph: Glyph,
+}
+
 macro_rules! glyphs {
     ($($name:ident = $file:literal),* $(,)?) => {
-        /// The icons drawn for Kitban, from `assets/glyph`.
+        /// What the icons drawn for Kitban stand for. Each set in `assets/glyph`
+        /// has a drawing of every one.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Glyph {
             $($name),*
         }
 
-        impl IconNamed for Glyph {
-            fn path(self) -> SharedString {
-                match self {
-                    $(Self::$name => concat!("glyph/", $file).into()),*
-                }
-            }
-        }
-
         impl Glyph {
             #[cfg(test)]
             const ALL: &[Self] = &[$(Self::$name),*];
+        }
 
-            fn load(path: &str) -> Option<&'static [u8]> {
-                match path {
-                    $(concat!("glyph/", $file) => {
-                        Some(include_bytes!(concat!("../../../assets/glyph/", $file)))
-                    })*
-                    _ => None,
+        impl IconNamed for Drawing {
+            fn path(self) -> SharedString {
+                match (self.set, self.glyph) {
+                    $(
+                        (IconSet::Cat, Glyph::$name) => concat!("glyph/cat/", $file),
+                        (IconSet::Solid, Glyph::$name) => concat!("glyph/solid/", $file),
+                        (IconSet::Color, Glyph::$name) => concat!("glyph/color/", $file),
+                    )*
                 }
+                .into()
+            }
+        }
+
+        impl Drawing {
+            fn load(path: &str) -> Option<&'static [u8]> {
+                Some(match path {
+                    $(
+                        concat!("glyph/cat/", $file) => {
+                            include_bytes!(concat!("../../../assets/glyph/cat/", $file))
+                        }
+                        concat!("glyph/solid/", $file) => {
+                            include_bytes!(concat!("../../../assets/glyph/solid/", $file))
+                        }
+                        concat!("glyph/color/", $file) => {
+                            include_bytes!(concat!("../../../assets/glyph/color/", $file))
+                        }
+                    )*
+                    _ => return None,
+                })
             }
         }
     };
@@ -48,7 +73,7 @@ glyphs!(
     Board = "board.svg",
     Timeline = "timeline.svg",
     Choose = "choose.svg",
-    Columns = "columns.svg",
+    Settings = "settings.svg",
     Issue = "issue.svg",
     PullRequest = "pull-request.svg",
     Draft = "draft.svg",
@@ -59,8 +84,8 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        match Glyph::load(path) {
-            Some(glyph) => Ok(Some(Cow::Borrowed(glyph))),
+        match Drawing::load(path) {
+            Some(drawing) => Ok(Some(Cow::Borrowed(drawing))),
             None => gpui_kit::assets::Assets.load(path),
         }
     }
@@ -121,11 +146,14 @@ mod tests {
     #[test]
     fn every_glyph_is_a_drawing_of_its_own() {
         let renderer = SvgRenderer::new(Arc::new(Assets));
-        let mut seen = HashSet::new();
-        for glyph in Glyph::ALL {
-            let drawing = Assets.load(&glyph.path()).unwrap().expect("a file");
-            renderer.parse_svg(&drawing).expect("a readable SVG");
-            assert!(seen.insert(drawing), "{glyph:?} looks like another glyph");
+        for set in IconSet::ALL {
+            let mut seen = HashSet::new();
+            for &glyph in Glyph::ALL {
+                let path = Drawing { set, glyph }.path();
+                let drawing = Assets.load(&path).unwrap().expect("a file");
+                renderer.parse_svg(&drawing).expect("a readable SVG");
+                assert!(seen.insert(drawing), "{path} looks like another glyph");
+            }
         }
     }
 }

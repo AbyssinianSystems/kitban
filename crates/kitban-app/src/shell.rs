@@ -13,9 +13,10 @@ use crate::assets::sleeping_cat;
 use crate::board_view::BoardView;
 use crate::controls::{other_button, warning_box};
 use crate::filter_bar::{FilterBar, FilterChanged};
+use crate::icons::IconSet;
 use crate::timeline_view::TimelineView;
 use crate::title_bar::{lockup, title_bar};
-use crate::{columns_view, theme};
+use crate::{settings_view, theme};
 
 /// Windows below this width show the sidebar as icons only and leave out
 /// how recent the projects are.
@@ -25,8 +26,7 @@ const NARROW: Pixels = px(860.);
 pub enum Screen {
     Board,
     Timeline,
-    /// The setting for which column each status goes in.
-    Columns,
+    Settings,
 }
 
 /// Where the open projects came from.
@@ -76,8 +76,8 @@ pub enum ShellEvent {
     ChooseProjects,
     Refresh,
     ShowPrivateItems,
-    /// The user changed which column a status goes in.
-    ColumnsChanged,
+    /// The user changed which column a status goes in, or the icons.
+    SettingsChanged,
 }
 
 /// The open projects: the title bar, the sidebar and whichever screen is open.
@@ -133,8 +133,13 @@ impl Shell {
         self.board
             .update(cx, |board, cx| board.set_column(status, column, cx));
         self.filters_stale = true;
-        cx.emit(ShellEvent::ColumnsChanged);
+        cx.emit(ShellEvent::SettingsChanged);
         cx.notify();
+    }
+
+    pub(crate) fn set_icons(&mut self, icons: IconSet, cx: &mut Context<Self>) {
+        icons.apply(cx);
+        cx.emit(ShellEvent::SettingsChanged);
     }
 
     fn filter_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<FilterBar> {
@@ -225,7 +230,7 @@ impl Shell {
                     .flex_none()
                     .w((width * 0.4).min(px(400.)))
                     .mx_4()
-                    .when(self.screen != Screen::Columns, |this| {
+                    .when(self.screen != Screen::Settings, |this| {
                         this.child(filters.read(cx).search())
                     }),
             )
@@ -319,11 +324,11 @@ impl Render for Shell {
         let title = match self.screen {
             Screen::Board => Some("Board"),
             Screen::Timeline => Some("Timeline"),
-            Screen::Columns => None,
+            Screen::Settings => None,
         };
         let (shown, all) = self.workspace(cx).count();
         let content = match self.screen {
-            Screen::Columns => columns_view::render(self.workspace(cx), cx).into_any_element(),
+            Screen::Settings => settings_view::render(self.workspace(cx), cx).into_any_element(),
             _ if shown == 0 && all > 0 => self.render_no_cards(&filters).into_any_element(),
             Screen::Board => self.board.clone().into_any_element(),
             Screen::Timeline => {

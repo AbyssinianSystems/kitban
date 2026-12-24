@@ -7,7 +7,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Div, DragMoveEvent, ScrollHandle, SharedString, Window, div, px};
 use kitban_core::{Card, Column, ColumnKey, Filter, ItemId, Placement, Workspace};
 
-use crate::card_parts::{Chip, Phase, assignees, days, kind_icon, number, status_glyph};
+use crate::card_parts::{Chip, Phase, assignees, days, number};
+use crate::icons::{KindIcon, StatusIcon};
 use crate::theme;
 
 /// Columns share the window's width down to this, then scroll sideways. Five fit
@@ -117,7 +118,7 @@ impl BoardView {
             .px_3()
             .gap_2()
             .text_sm()
-            .child(status_glyph(phase))
+            .child(StatusIcon(phase))
             .child(
                 div()
                     .min_w_0()
@@ -258,7 +259,7 @@ impl BoardView {
                     .gap(px(6.))
                     .text_xs()
                     .text_color(theme::TEXT_MUTED)
-                    .child(kind_icon(item.kind))
+                    .child(KindIcon(item.kind))
                     .child(div().flex_1().min_w_0().truncate().child(source))
                     .children(number(&card)),
             )

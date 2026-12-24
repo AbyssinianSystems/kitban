@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext, WindowHandle, px, size};
+use gpui_kit::{AppContext as _, SharedString, TestAppContext, WindowHandle, px, size};
 use jiff::civil::date;
 use kitban_app::{Files, OpenProjects, ProjectsFile, Session, SettingsFile};
 use serde_json::{Value, json};
@@ -193,7 +193,7 @@ fn a_status_sent_to_another_column_stays_there_after_a_restart(cx: &mut TestAppC
     let window = open_with(cx, &server, with_settings(settings.clone()));
     click(cx, window, "sample");
     assert!(shows(cx, window, "column-In review"));
-    click(cx, window, "show-columns");
+    click(cx, window, "show-settings");
     click(cx, window, "column-for-In review");
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -209,6 +209,50 @@ fn a_status_sent_to_another_column_stays_there_after_a_restart(cx: &mut TestAppC
     click(cx, window, "sample");
     assert!(shows(cx, window, "column-In progress"));
     assert!(!shows(cx, window, "column-In review"));
+}
+
+#[gpui_kit::test]
+fn picked_icons_show_at_once_and_after_a_restart(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    // As saved before there were icon sets.
+    std::fs::write(&path, r#"{"columns": {"In review": "In progress"}}"#).unwrap();
+    let files = with_settings(SettingsFile::new(&path));
+    let server = stand_in(vec![]);
+    let board_uses = |cx: &mut TestAppContext, window: WindowHandle<Root>, set: &str| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("column-In review").is_none());
+            for (parent, glyph) in [
+                ("show-board", "board"),
+                ("column-Todo", "ready"),
+                ("card-drag", "pull-request"),
+            ] {
+                let path = SharedString::from(format!("glyph/{set}/{glyph}.svg"));
+                let found = window.within(parent).try_find(path.clone()).is_some();
+                assert!(found, "{path} in {parent}");
+            }
+        })
+        .unwrap();
+    };
+
+    let window = open_with(cx, &server, files.clone());
+    click(cx, window, "sample");
+    board_uses(cx, window, "cat");
+    click(cx, window, "show-settings");
+    click(cx, window, "Color");
+    click(cx, window, "show-board");
+    board_uses(cx, window, "color");
+
+    // Another session without a file goes back to cats, so what comes next can
+    // only be from the file.
+    let window = open(cx, &server);
+    click(cx, window, "sample");
+    assert!(shows(cx, window, "glyph/cat/board.svg"));
+
+    let window = open_with(cx, &server, files);
+    click(cx, window, "sample");
+    board_uses(cx, window, "color");
 }
 
 #[gpui_kit::test]

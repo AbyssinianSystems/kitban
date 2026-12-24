@@ -1,10 +1,11 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{Icon, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, SharedString, div, px};
 
 use crate::assets::Glyph;
+use crate::icons::NavIcon;
 use crate::shell::{Screen, Shell, ShellEvent, Source};
 use crate::theme;
 
@@ -15,8 +16,8 @@ impl Shell {
         narrow: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let screen = |id, icon, label, screen| {
-            let button = nav_button(id, icon, label, self.screen() == screen, narrow);
+        let screen = |id, glyph, label, screen| {
+            let button = nav_button(id, glyph, label, self.screen() == screen, narrow);
             button
                 .toggled(self.screen() == screen)
                 .on_click(cx.listener(move |this, _, _, cx| this.open_screen(screen, cx)))
@@ -65,10 +66,10 @@ impl Shell {
                     .gap_2()
                     .when(!narrow, |this| this.children(self.hidden_items(cx)))
                     .child(screen(
-                        "show-columns",
-                        Glyph::Columns,
-                        "Status columns",
-                        Screen::Columns,
+                        "show-settings",
+                        Glyph::Settings,
+                        "Settings",
+                        Screen::Settings,
                     )),
             )
     }
@@ -196,7 +197,7 @@ impl Shell {
 
 fn nav_button(
     id: &'static str,
-    icon: Glyph,
+    glyph: Glyph,
     label: &'static str,
     selected: bool,
     narrow: bool,
@@ -208,7 +209,7 @@ fn nav_button(
         .flex_none()
         .w_full()
         .h(px(36.))
-        .px(px(8.))
+        .px(px(6.))
         .font_medium()
         .when(selected, |this| {
             this.bg(theme::TEAL_TINT).text_color(theme::TEAL_BRIGHT)
@@ -217,8 +218,8 @@ fn nav_button(
         .child(
             h_flex()
                 .w_full()
-                .gap(px(10.))
-                .child(Icon::new(icon).size(px(20.)).flex_none())
+                .gap(px(8.))
+                .child(NavIcon { glyph, selected })
                 .when(!narrow, |this| this.child(label)),
         )
 }

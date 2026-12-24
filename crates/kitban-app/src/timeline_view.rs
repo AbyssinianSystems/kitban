@@ -11,7 +11,8 @@ use gpui_kit::{
 use jiff::{ToSpan as _, civil::Date};
 use kitban_core::{Card, DateSpan, Project, Timeline, Workspace};
 
-use crate::card_parts::{Phase, days, number, status_glyph};
+use crate::card_parts::{Phase, days, number};
+use crate::icons::StatusIcon;
 use crate::theme;
 
 const DAY_WIDTH: f32 = 24.;
@@ -484,7 +485,7 @@ fn label(card: &Card, phase: Phase, left: Pixels) -> impl InteractiveElement + I
         .bg(theme::BACKGROUND)
         .border_r_1()
         .border_color(theme::LINE)
-        .child(status_glyph(phase))
+        .child(StatusIcon(phase))
         .child(
             div()
                 .flex_1()

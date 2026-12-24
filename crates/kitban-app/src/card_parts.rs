@@ -1,11 +1,9 @@
 //! What the board and timeline both show about a card.
 
-use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Rgba, SharedString, Window, div, px};
-use kitban_core::{Card, DateSpan, ItemKind};
+use kitban_core::{Card, DateSpan};
 
-use crate::assets::Glyph;
 use crate::theme;
 
 /// How far along a status is. GitHub does not say, so its name has to.
@@ -27,6 +25,14 @@ pub struct BarLook {
 }
 
 impl Phase {
+    pub const ALL: [Self; 5] = [
+        Self::Waiting,
+        Self::Ready,
+        Self::Started,
+        Self::Review,
+        Self::Done,
+    ];
+
     /// Any name without a known word counts as ready to start.
     pub fn of(status: &str) -> Self {
         // In this order, so "Ready for review" is in review and "Not started"
@@ -88,34 +94,6 @@ impl Phase {
             Self::Done => theme::TEXT_MUTED,
             _ => theme::TEXT,
         }
-    }
-}
-
-/// A cat that sleeps, waits, works, looks closely, then leaves a paw print.
-pub fn status_glyph(phase: Phase) -> Icon {
-    let (shape, color) = status_look(phase);
-    Icon::new(shape).size(px(18.)).flex_none().text_color(color)
-}
-
-fn status_look(phase: Phase) -> (Glyph, Rgba) {
-    match phase {
-        Phase::Waiting => (Glyph::Waiting, theme::TEXT_MUTED),
-        Phase::Ready => (Glyph::Ready, theme::TEXT_MUTED),
-        Phase::Started => (Glyph::Started, theme::TEAL_BRIGHT),
-        Phase::Review => (Glyph::Review, theme::TEAL_BRIGHT),
-        Phase::Done => (Glyph::Done, theme::FAINT),
-    }
-}
-
-pub fn kind_icon(kind: ItemKind) -> Icon {
-    Icon::new(kind_glyph(kind)).size(px(16.)).flex_none()
-}
-
-fn kind_glyph(kind: ItemKind) -> Glyph {
-    match kind {
-        ItemKind::Draft => Glyph::Draft,
-        ItemKind::Issue => Glyph::Issue,
-        ItemKind::PullRequest => Glyph::PullRequest,
     }
 }
 
@@ -200,27 +178,7 @@ mod tests {
     use kitban_core::DateSource;
 
     use super::*;
-
-    const PHASES: [Phase; 5] = [
-        Phase::Waiting,
-        Phase::Ready,
-        Phase::Started,
-        Phase::Review,
-        Phase::Done,
-    ];
-
-    fn luminance(color: Rgba) -> f32 {
-        let linear = |part: f32| match part {
-            part if part <= 0.04045 => part / 12.92,
-            part => ((part + 0.055) / 1.055).powf(2.4),
-        };
-        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
-    }
-
-    fn contrast(one: Rgba, other: Rgba) -> f32 {
-        let (one, other) = (luminance(one) + 0.05, luminance(other) + 0.05);
-        one.max(other) / one.min(other)
-    }
+    use crate::theme::contrast;
 
     #[test]
     fn a_status_name_tells_how_far_along_it_is() {
@@ -242,7 +200,7 @@ mod tests {
 
     #[test]
     fn every_bar_stands_out_from_the_page_and_its_text_from_the_bar() {
-        for phase in PHASES {
+        for phase in Phase::ALL {
             let look = phase.bar();
             // An empty bar shows the page through it.
             let fill = if look.fill.a == 0. {
@@ -254,30 +212,6 @@ mod tests {
             assert!(outline >= 3., "{phase:?} edge: {outline}");
             let text = contrast(look.text, fill);
             assert!(text >= 4.5, "{phase:?} text: {text}");
-        }
-    }
-
-    #[test]
-    fn every_status_and_card_type_has_its_own_glyph() {
-        let kinds = [ItemKind::Draft, ItemKind::Issue, ItemKind::PullRequest];
-        let glyphs: Vec<_> = PHASES
-            .map(|phase| status_look(phase).0)
-            .into_iter()
-            .chain(kinds.map(kind_glyph))
-            .collect();
-        for (n, glyph) in glyphs.iter().enumerate() {
-            assert!(!glyphs[..n].contains(glyph), "{glyph:?} is used twice");
-        }
-    }
-
-    #[test]
-    fn every_status_glyph_stands_out_from_the_page_and_a_hovered_row() {
-        for phase in PHASES {
-            let (_, color) = status_look(phase);
-            for behind in [theme::BACKGROUND, theme::ELEVATED] {
-                let contrast = contrast(color, behind);
-                assert!(contrast >= 3., "{phase:?}: {contrast}");
-            }
         }
     }
 

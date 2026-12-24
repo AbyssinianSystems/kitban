@@ -19,9 +19,10 @@ use kitban_github::{
 use crate::assets::{cat, sleeping_cat};
 use crate::board_view::BoardView;
 use crate::controls::{main_button, other_button, warning_box};
+use crate::icons::IconSet;
 use crate::projects_file::{OpenProjects, ProjectsFile};
 use crate::sample::sample_workspace;
-use crate::settings::SettingsFile;
+use crate::settings::{Settings, SettingsFile};
 use crate::shell::{Progress, Shell, ShellEvent, Source};
 use crate::theme;
 use crate::title_bar::{lockup, title_bar};
@@ -86,13 +87,14 @@ enum Stage {
 impl Session {
     pub fn new(github: GitHub, files: Files, today: Date, cx: &mut Context<Self>) -> Self {
         let loaded = files.settings.as_ref().map(SettingsFile::load).transpose();
-        let (columns, settings_error) = match loaded {
-            Ok(columns) => (columns.unwrap_or_default(), None),
+        let (settings, settings_error) = match loaded {
+            Ok(settings) => (settings.unwrap_or_default(), None),
             Err(error) => {
-                let problem = format!("Your column settings could not be read: {error}");
-                (ColumnMap::default(), Some(problem.into()))
+                let problem = format!("Your settings could not be read: {error}");
+                (Settings::default(), Some(problem.into()))
             }
         };
+        settings.icons.apply(cx);
         let chosen = files
             .projects
             .as_ref()
@@ -100,7 +102,7 @@ impl Session {
         let mut session = Self {
             github,
             files,
-            columns,
+            columns: settings.columns(),
             settings_error,
             today,
             token: None,
@@ -417,23 +419,24 @@ impl Session {
             ShellEvent::ChooseProjects => this.list_projects(cx),
             ShellEvent::Refresh => this.open_projects(cx),
             ShellEvent::ShowPrivateItems => this.sign_in(Access::PrivateItems, cx),
-            ShellEvent::ColumnsChanged => this.keep_columns(&shell, cx),
+            ShellEvent::SettingsChanged => this.keep_settings(&shell, cx),
         })
         .detach();
         shell
     }
 
-    /// Takes over the column map the user changed in `shell` and saves it.
-    fn keep_columns(&mut self, shell: &Entity<Shell>, cx: &mut Context<Self>) {
+    /// Takes over what the user changed in `shell` and saves it.
+    fn keep_settings(&mut self, shell: &Entity<Shell>, cx: &mut Context<Self>) {
         self.columns = shell.read(cx).workspace(cx).columns.clone();
+        let settings = Settings::new(&self.columns, IconSet::current(cx));
         let saved = self
             .files
             .settings
             .as_ref()
-            .map_or(Ok(()), |settings| settings.save(&self.columns));
+            .map_or(Ok(()), |file| file.save(&settings));
         self.settings_error = saved
             .err()
-            .map(|error| format!("Your column settings were not saved: {error}").into());
+            .map(|error| format!("Your settings were not saved: {error}").into());
         shell.update(cx, |shell, cx| {
             shell.set_settings_error(self.settings_error.clone(), cx);
         });
