@@ -11,7 +11,9 @@ use gpui_kit::{
     MouseButton, Pixels, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Window, div, list,
     px,
 };
-use kitban_core::{Card, ColumnKey, ColumnPlacement, Filter, ItemId, Move, Placement, Workspace};
+use kitban_core::{
+    Card, ColumnKey, ColumnOrder, ColumnPlacement, Filter, ItemId, Move, Placement, Workspace,
+};
 
 use crate::card_parts::{Chip, Phase, assignees, closed_mark, days, number};
 use crate::icons::{KindIcon, StatusIcon};
@@ -98,7 +100,10 @@ fn under_pointer(cx: &App) -> Div {
 }
 
 /// The user moved a column, which changed the workspace's column order.
-pub struct ColumnMoved;
+pub struct ColumnMoved {
+    pub column: ColumnKey,
+    pub placement: ColumnPlacement,
+}
 
 /// A column as it was last arranged, so that drawing a frame does not go through
 /// every card.
@@ -224,6 +229,12 @@ impl BoardView {
         cx.notify();
     }
 
+    pub(crate) fn set_column_order(&mut self, order: ColumnOrder, cx: &mut Context<Self>) {
+        self.workspace.column_order = order;
+        self.arrange();
+        cx.notify();
+    }
+
     pub(crate) fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.workspace.filter = filter;
         self.arrange();
@@ -246,7 +257,10 @@ impl BoardView {
         };
         if self.workspace.move_column(dragged, &placement) {
             self.arrange();
-            cx.emit(ColumnMoved);
+            cx.emit(ColumnMoved {
+                column: dragged.clone(),
+                placement,
+            });
             cx.notify();
         }
     }

@@ -494,8 +494,82 @@ fn moving_a_column_keeps_the_places_another_copy_saved(cx: &mut TestAppContext) 
     drag_column(cx, window, "column-header-Done", "column-Todo");
     assert_eq!(
         read_json(&path)["column_order"],
-        json!(["", "done", "todo", "ready", "in progress", "in review"])
+        json!(["done", "todo", "ready", "", "in progress", "in review"])
     );
+}
+
+#[gpui_kit::test]
+fn columns_moved_in_two_open_copies_are_both_there_after_a_restart(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    let files = with_settings(SettingsFile::new(&path));
+    let server = stand_in(vec![]);
+    let first = open_with(cx, &server, files.clone());
+    let second = open_with(cx, &server, files.clone());
+    for window in [first, second] {
+        click(cx, window, "sample");
+    }
+    drag_column(cx, second, "column-header-Done", "column-Todo");
+    drag_column(cx, first, "column-header-In review", "column-In progress");
+    let both = ["Done", "Todo", "In review", "In progress"];
+    // The copy that saved last shows the other's move too.
+    assert_eq!(sample_columns(cx, first), both);
+    assert!(!shows(cx, first, "problems"));
+
+    let restarted = open_with(cx, &server, files);
+    click(cx, restarted, "sample");
+    assert_eq!(sample_columns(cx, restarted), both);
+}
+
+#[gpui_kit::test]
+fn columns_moved_while_saving_fails_are_saved_with_the_next_move(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    let files = with_settings(SettingsFile::new(&path));
+    let server = stand_in(vec![]);
+    let window = open_with(cx, &server, files.clone());
+    click(cx, window, "sample");
+
+    // A folder where a save writes its draft makes the save fail.
+    let draft = folder.path().join("settings.json.new");
+    std::fs::create_dir(&draft).unwrap();
+    drag_column(cx, window, "column-header-Done", "column-Todo");
+    drag_column(cx, window, "column-header-In review", "column-In progress");
+    assert!(problems(cx, window).starts_with("Your settings were not saved: "));
+    assert!(!path.exists());
+    std::fs::remove_dir(&draft).unwrap();
+
+    drag_column(cx, window, "column-header-Todo", "column-Done");
+    let order = ["Todo", "Done", "In review", "In progress"];
+    assert_eq!(sample_columns(cx, window), order);
+    assert!(!shows(cx, window, "problems"));
+    let restarted = open_with(cx, &server, files);
+    click(cx, restarted, "sample");
+    assert_eq!(sample_columns(cx, restarted), order);
+}
+
+#[gpui_kit::test]
+fn a_move_another_copy_also_made_is_not_reported_as_lost(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    let files = with_settings(SettingsFile::new(&path));
+    let window = open_with(cx, &stand_in(vec![]), files);
+    click(cx, window, "sample");
+
+    let draft = folder.path().join("settings.json.new");
+    std::fs::create_dir(&draft).unwrap();
+    drag_column(cx, window, "column-header-Done", "column-Todo");
+    assert!(problems(cx, window).starts_with("Your settings were not saved: "));
+    std::fs::remove_dir(&draft).unwrap();
+
+    // Another copy made the same move, and placed a column only it has seen.
+    let order = json!(["", "done", "ready", "todo", "in progress", "in review"]);
+    let written = json!({"columns": {}, "column_order": order, "icons": "cat"});
+    std::fs::write(&path, written.to_string()).unwrap();
+    click(cx, window, "show-settings");
+    click(cx, window, "Color");
+    assert!(!shows(cx, window, "problems"));
+    assert_eq!(read_json(&path)["column_order"], order);
 }
 
 #[gpui_kit::test]
@@ -759,6 +833,15 @@ fn signing_in_again_reopens_the_chosen_projects(cx: &mut TestAppContext) {
 
 /// A project with a status field and these cards, each with its status.
 fn plan(cards: &[(&str, &str)]) -> Value {
+    plan_with(&[("todo", "Todo"), ("done", "Done")], cards)
+}
+
+/// [`plan`] with these statuses, each an id and a name.
+fn plan_with(statuses: &[(&str, &str)], cards: &[(&str, &str)]) -> Value {
+    let statuses: Vec<_> = statuses
+        .iter()
+        .map(|(id, name)| json!({"id": id, "name": name}))
+        .collect();
     let cards: Vec<_> = cards
         .iter()
         .map(|(id, status)| {
@@ -777,7 +860,7 @@ fn plan(cards: &[(&str, &str)]) -> Value {
         "field": {
             "__typename": "ProjectV2SingleSelectField",
             "id": "F1",
-            "options": [{"id": "todo", "name": "Todo"}, {"id": "done", "name": "Done"}],
+            "options": statuses,
         },
         "items": {
             "pageInfo": {"hasNextPage": false, "endCursor": null},
@@ -1062,6 +1145,57 @@ fn a_moved_column_stays_in_place_after_a_refresh(cx: &mut TestAppContext) {
     assert_eq!(server.count(), 5);
     assert!(done_is_first(cx));
     assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
+}
+
+#[gpui_kit::test]
+fn a_column_another_copy_placed_shows_there_once_a_project_has_it(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    let statuses = [("todo", "Todo"), ("done", "Done"), ("ready", "Ready")];
+    let with_ready = plan_with(&statuses, &[("a", "todo"), ("c", "done")]);
+    let server = stand_in(vec![
+        (200, "", code()),
+        (
+            200,
+            "",
+            json!({"access_token": "token-1", "scope": MAY_MOVE}),
+        ),
+        (200, "", projects()),
+        (200, "", before()),
+        (200, "", with_ready),
+    ]);
+    let window = open_with(cx, &server, with_settings(SettingsFile::new(&path)));
+    sign_in(cx, window);
+    click(cx, window, "project-P1");
+    click(cx, window, "open-projects");
+    let columns = |cx: &mut TestAppContext, ids: &[&'static str]| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let mut columns = ids.to_vec();
+            columns.sort_by_key(|column| window.find(*column).bounds().left());
+            columns
+        })
+        .unwrap()
+    };
+
+    // Another copy, with a project that has Ready, put that column first.
+    let written = json!({"columns": {}, "column_order": ["ready", "todo", "done"]});
+    std::fs::write(&path, written.to_string()).unwrap();
+    drag_column(cx, window, "column-header-Done", "column-Todo");
+    assert_eq!(
+        columns(cx, &["column-Todo", "column-Done"]),
+        ["column-Done", "column-Todo"]
+    );
+    assert_eq!(
+        read_json(&path)["column_order"],
+        json!(["ready", "done", "todo", ""])
+    );
+
+    click(cx, window, "refresh");
+    assert_eq!(
+        columns(cx, &["column-Todo", "column-Done", "column-Ready"]),
+        ["column-Ready", "column-Done", "column-Todo"]
+    );
 }
 
 /// Starts Kitban with a kept project, `a` in Todo, and a sign-in that has to be

@@ -10,17 +10,52 @@ impl ColumnOrder {
         self.0.iter().position(|known| known == column)
     }
 
-    /// Takes over the columns only `earlier` has, each to come after the one it
-    /// followed there.
-    pub fn keep_places_of(&mut self, earlier: &Self) {
-        let mut next = 0;
-        for column in &earlier.0 {
-            let index = self.position(column).unwrap_or_else(|| {
-                self.0.insert(next, column.clone());
-                next
-            });
-            next = index + 1;
+    /// Adds the columns only `other` has after this one's, in the order they
+    /// have there. That is where the board shows a column without a place.
+    pub fn add_missing(&mut self, other: &Self) {
+        for column in &other.0 {
+            if self.position(column).is_none() {
+                self.0.push(column.clone());
+            }
         }
+    }
+
+    /// Moves `column` there, or adds it there. Says whether it could, which takes
+    /// the other column that `placement` names.
+    pub fn place(&mut self, column: &ColumnKey, placement: &ColumnPlacement) -> bool {
+        let (ColumnPlacement::Before(anchor) | ColumnPlacement::After(anchor)) = placement;
+        if anchor == column || self.position(anchor).is_none() {
+            return false;
+        }
+        self.0.retain(|other| other != column);
+        let after = usize::from(matches!(placement, ColumnPlacement::After(_)));
+        let index = self
+            .position(anchor)
+            .map_or(self.0.len(), |index| index + after);
+        self.0.insert(index, column.clone());
+        true
+    }
+
+    /// The columns that `other` has too, in this order.
+    #[must_use]
+    pub fn shared_with(&self, other: &Self) -> Self {
+        let shared = self
+            .0
+            .iter()
+            .filter(|column| other.position(column).is_some());
+        Self(shared.cloned().collect())
+    }
+
+    /// This order with `column` left out.
+    #[must_use]
+    pub fn without(&self, column: &ColumnKey) -> Self {
+        Self(
+            self.0
+                .iter()
+                .filter(|other| *other != column)
+                .cloned()
+                .collect(),
+        )
     }
 
     pub fn is_empty(&self) -> bool {
@@ -71,15 +106,9 @@ impl Workspace {
                 order.0.push(key);
             }
         }
-        order.0.retain(|other| other != column);
-        let index = match placement {
-            ColumnPlacement::Before(anchor) => order.position(anchor),
-            ColumnPlacement::After(anchor) => order.position(anchor).map(|index| index + 1),
-        };
-        let Some(index) = index else {
+        if !order.place(column, placement) {
             return false;
-        };
-        order.0.insert(index, column.clone());
+        }
 
         let earlier = std::mem::replace(&mut self.column_order, order);
         let moved = shown(self) != before;
@@ -243,18 +272,26 @@ mod tests {
     }
 
     #[test]
-    fn columns_only_an_earlier_order_has_stay_after_the_same_ones() {
-        let mut order: ColumnOrder = ["done", "todo", "doing"].into_iter().collect();
-        let earlier = [
-            "idea", "todo", "ready", "blocked", "doing", "done", "shipped",
-        ];
-        order.keep_places_of(&earlier.into_iter().collect());
-        let kept: Vec<_> = order.iter().collect();
+    fn an_order_takes_a_move_made_in_another() {
+        let order = |names: &[&str]| names.iter().collect::<ColumnOrder>();
+        let mut saved = order(&["idea", "todo", "done"]);
+        saved.add_missing(&order(&["doing", "done", "todo", "shipped"]));
+        assert_eq!(saved, order(&["idea", "todo", "done", "doing", "shipped"]));
+
+        assert!(saved.place(&key("done"), &before("todo")));
+        assert!(saved.place(&key("idea"), &after("shipped")));
+        assert!(saved.place(&key("new"), &after("done")));
+        let moved = order(&["done", "new", "todo", "doing", "shipped", "idea"]);
+        assert_eq!(saved, moved);
+        assert!(!saved.place(&key("done"), &before("missing")));
+        assert!(!saved.place(&key("done"), &after("done")));
+        assert_eq!(saved, moved);
+
+        let known = order(&["todo", "idea", "done", "blocked"]);
+        assert_eq!(saved.shared_with(&known), order(&["done", "todo", "idea"]));
         assert_eq!(
-            kept,
-            [
-                "idea", "done", "shipped", "todo", "ready", "blocked", "doing"
-            ]
+            known.without(&key("idea")),
+            order(&["todo", "done", "blocked"])
         );
     }
 }
