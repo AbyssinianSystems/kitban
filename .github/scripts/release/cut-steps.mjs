@@ -107,6 +107,16 @@ export const releaseTitle = (version) => `chore(release): ${version}`;
 export const mergedRelease = (pulls, version) =>
   pulls.find((pr) => pr.merged_at && pr.title === releaseTitle(version));
 
+/**
+ * The commit on main that carries `version`, if it was merged. A merge commit
+ * keeps the version commit as it was made, whatever its pull request was
+ * called by then. Work pull requests end in (#N), so they never match.
+ */
+export const versionOnMain = (git, version) =>
+  lines(git("log", "--format=%H %s", "origin/main"))
+    .find((line) => line.slice(line.indexOf(" ") + 1) === releaseTitle(version))
+    ?.split(" ")[0];
+
 /** Commits the version on top of HEAD and returns the new SHA. */
 export function commitVersion(git, root, version) {
   const files = setVersion(root, version);

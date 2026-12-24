@@ -10,7 +10,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { belongs, commitVersion, mergedRelease, planProblems, problems, releaseTitle } from "./cut-steps.mjs";
+import { belongs, commitVersion, mergedRelease, planProblems, problems, releaseTitle, versionOnMain } from "./cut-steps.mjs";
 
 const [root, branch, mode, folder] = process.argv.slice(2);
 const { env } = process;
@@ -48,10 +48,13 @@ if (found.length && (mode === "release" || !/^release\/\d+\.\d+$/.test(branch)))
 const tag = `v${version}`;
 const head = `release/${tag}`;
 if (mode === "release") {
-  // A version that was merged and not tagged would be computed again.
+  // A version that was merged and not tagged would be computed again. The
+  // pull request can be renamed, so its commit on main counts too.
+  const commit = versionOnMain(git, version);
   const owner = env.GITHUB_REPOSITORY.split("/")[0];
-  const merged = mergedRelease(api(`pulls?state=closed&base=main&head=${owner}:${head}&per_page=100`), version);
-  if (merged) stop(`${tag} is already merged as #${merged.number} and has no tag. Finish it: re-run the failed jobs of the Release run that published it.`);
+  const pr = mergedRelease(api(`pulls?state=closed&base=main&head=${owner}:${head}&per_page=100`), version);
+  const where = pr ? `as #${pr.number}` : commit && `in ${commit.slice(0, 7)}`;
+  if (where) stop(`${tag} is already merged ${where} and has no tag. Finish it: re-run the failed jobs of the Release run that published it.`);
 }
 
 const sha = commitVersion(git, root, version);
