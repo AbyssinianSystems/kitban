@@ -2,7 +2,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Sizable as _, StyledExt as _, h_flex};
+use gpui_kit::component::{Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, div, px};
 
@@ -50,4 +50,13 @@ pub fn warning_box() -> Div {
                     .text_color(theme::WARNING),
             ),
         )
+}
+
+/// A bordered box for the rows of a setting.
+pub fn panel() -> Div {
+    v_flex()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(theme::LINE)
+        .bg(theme::CARD)
 }

@@ -6,6 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, SharedString, div, px};
 use kitban_core::{StatusName, Workspace};
 
+use crate::controls::panel;
 use crate::shell::Shell;
 use crate::theme;
 
@@ -22,47 +23,10 @@ pub fn render(workspace: &Workspace, cx: &Context<Shell>) -> impl IntoElement + 
                 .into_any_element()
         })
         .collect();
-    let empty = rows.is_empty();
-
-    div()
-        .id("column-settings")
-        .size_full()
-        .overflow_y_scroll()
-        .child(
-            v_flex()
-                .max_w(px(920.))
-                .px_5()
-                .pt_6()
-                .pb_10()
-                .gap_5()
-                .text_sm()
-                .child(
-                    v_flex()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .text_size(px(18.))
-                                .font_semibold()
-                                .child("Status columns"),
-                        )
-                        .child(div().max_w(px(560.)).text_color(theme::TEXT_MUTED).child(
-                    "Choose the board column for each status. A choice applies to every project \
-                     that uses the name, and changes nothing on GitHub.",
-                )))
-                .map(|this| {
-                    if empty {
-                        return this.child("The open projects have no statuses.");
-                    }
-                    this.child(
-                        v_flex()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(theme::LINE)
-                            .bg(theme::CARD)
-                            .children(rows),
-                    )
-                }),
-        )
+    if rows.is_empty() {
+        return div().child("The open projects have no statuses.");
+    }
+    panel().children(rows)
 }
 
 /// Every status name, and any column in use that no open project names.

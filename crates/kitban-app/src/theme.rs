@@ -31,6 +31,10 @@ pub const TEAL_TINT: Rgba = Rgba { a: 0.14, ..TEAL };
 /// Only for "Abyssinian" in the title bar.
 pub const GOLD: Rgba = rgb(0xe2c583);
 
+/// Only in the Color icon set.
+pub const BLUE: Rgba = rgb(0x6ba3fb);
+pub const PURPLE: Rgba = rgb(0xb49af9);
+
 pub const WARNING: Rgba = rgb(0xf59f0a);
 pub const WARNING_PANEL: Rgba = rgb(0x1f1710);
 pub const WARNING_LINE: Rgba = rgb(0x5c3d0b);
@@ -113,4 +117,30 @@ pub fn install(cx: &mut App) {
         theme.scrollbar_thumb = LINE_STRONG.into();
         theme.scrollbar_thumb_hover = FAINT.into();
     });
+}
+
+/// How well two solid colors can be told apart, from 1 to 21, as WCAG has it.
+#[cfg(test)]
+pub(crate) fn contrast(one: Rgba, other: Rgba) -> f32 {
+    let linear = |part: f32| match part {
+        part if part <= 0.04045 => part / 12.92,
+        part => ((part + 0.055) / 1.055).powf(2.4),
+    };
+    let light = |color: Rgba| {
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b) + 0.05
+    };
+    let (one, other) = (light(one), light(other));
+    one.max(other) / one.min(other)
+}
+
+/// What a see-through color looks like on a solid one.
+#[cfg(test)]
+pub(crate) fn over(top: Rgba, behind: Rgba) -> Rgba {
+    let mix = |top_part, behind_part| top_part * top.a + behind_part * (1. - top.a);
+    Rgba {
+        r: mix(top.r, behind.r),
+        g: mix(top.g, behind.g),
+        b: mix(top.b, behind.b),
+        a: 1.,
+    }
 }
