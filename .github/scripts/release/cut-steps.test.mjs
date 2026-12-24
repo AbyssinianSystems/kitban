@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { baseline, belongs, commitVersion, issues, lastTag, nextPatch, ownCommits, planProblems, problems, pullRequests } from "./cut-steps.mjs";
+import { baseline, belongs, commitVersion, issues, lastTag, mergedRelease, nextPatch, ownCommits, planProblems, problems, pullRequests } from "./cut-steps.mjs";
 
 /** A repository at 0.1.0, tagged, with `origin/main` at the tag. */
 function repo(t, { tagged = true } = {}) {
@@ -146,6 +146,24 @@ test("issues are read from the Part of lines, once each", () => {
 });
 
 test("next patch", () => assert.equal(nextPatch("0.3.9"), "0.3.10"));
+
+test("a merged pull request that is not a release does not count as one", () => {
+  const moved = { number: 14, title: "chore: move Kitban to the shared release process", merged_at: "2026-12-24T01:31:14Z" };
+  assert.equal(mergedRelease([moved], "0.1.0"), undefined);
+  assert.equal(mergedRelease([], "0.1.0"), undefined);
+});
+
+test("a merged release pull request is found, also next to one that is not a release", () => {
+  const moved = { number: 14, title: "chore: move Kitban to the shared release process", merged_at: "2026-12-24T01:31:14Z" };
+  const release = { number: 50, title: "chore(release): 0.1.0", merged_at: "2026-12-25T00:00:00Z" };
+  assert.equal(mergedRelease([moved, release], "0.1.0"), release);
+  assert.equal(mergedRelease([release], "0.1.1"), undefined);
+});
+
+test("a release pull request closed without a merge does not count", () => {
+  const closed = { number: 50, title: "chore(release): 0.1.0", merged_at: null };
+  assert.equal(mergedRelease([closed], "0.1.0"), undefined);
+});
 
 test("a plan is checked before it is used", () => {
   const plan = { version: "0.2.0", base: "abc", closes: [7, 31] };
