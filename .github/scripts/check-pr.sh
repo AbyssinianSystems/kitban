@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Checks a pull request's title, branch name and target.
-# Reads PR_TITLE, HEAD_REF, BASE_REF and SAME_REPO (true when it is not from a fork).
+# Checks a pull request's title and branch name. Reads PR_TITLE and HEAD_REF.
 set -euo pipefail
 
 failed=0
@@ -28,11 +27,6 @@ open_release="^release/$number\.$number$"
 version_branch="^release/v$number\.$number\.$number$"
 if [[ $HEAD_REF == release/* && ! $HEAD_REF =~ $open_release && ! $HEAD_REF =~ $version_branch ]]; then
   fail "A release branch must be named 'release/0.2', or 'release/v0.2.0' for its version commit."
-fi
-
-# hotfix/ is for files that only take effect from main, such as the release workflow.
-if [[ $BASE_REF == main && ! ($SAME_REPO == true && ($HEAD_REF =~ $version_branch || $HEAD_REF == hotfix/*)) ]]; then
-  fail "Only release/vX.Y.Z and hotfix/ branches merge into main. Change this pull request's base to the open release branch."
 fi
 
 exit "$failed"

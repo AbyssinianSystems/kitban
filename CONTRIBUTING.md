@@ -12,7 +12,7 @@ Start each piece of work on a new branch from the open `release/X.Y` branch, and
 
 A pull request merges when every check on it has passed, required or not. It does not have to be up to date with the release branch. If the release branch turns red after a merge, the person who merged fixes or reverts that change before anything else merges.
 
-A few files only take effect from `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. A new or fixed one goes to `main` in its own pull request from a `hotfix/` branch. The release app then merges `main` into the open release branch. That app is not set up yet, so until it is, the release branch stays behind `main` after such a fix.
+A few files only take effect from `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. A new or fixed one goes to `main` in its own pull request from a `hotfix/` branch. The release app then merges `main` into the open release branch. That app is not set up yet. Until it is, nobody opens such a pull request unless the maintainer also allows a one-time merge of `main` into the release branch.
 
 macOS runs only on pull requests into `main`, where it is required.
 
