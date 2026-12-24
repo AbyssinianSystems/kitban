@@ -171,7 +171,8 @@ impl SettingsFile {
 
     /// Copies the file to `settings.json.bad` beside it, or to `.bad2` and so on
     /// when other copies are there, and returns where the copy is. Makes none if
-    /// there is no file, or if one of those copies is the same.
+    /// there is no file, or if one of those copies is the same. A link is not a
+    /// copy.
     fn back_up(&self) -> io::Result<Option<PathBuf>> {
         let content = match fs::read(&self.0) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -187,7 +188,9 @@ impl SettingsFile {
             let path = PathBuf::from(path);
             match fs::File::create_new(&path) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    if fs::read(&path).is_ok_and(|earlier| earlier == content) {
+                    // A link may lead back to the file that is about to be replaced.
+                    let is_file = fs::symlink_metadata(&path).is_ok_and(|entry| entry.is_file());
+                    if is_file && fs::read(&path).is_ok_and(|earlier| earlier == content) {
                         return Ok(Some(path));
                     }
                     number += 1;
@@ -273,6 +276,25 @@ mod tests {
         assert_eq!(read("settings.json.bad2"), "second");
         let files = fs::read_dir(folder.path()).unwrap().count();
         assert_eq!(files, 3, "the same content is copied once");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_settings_is_not_a_backup() {
+        let unreadable = r#"{"columns": {"Backlog": "Todo"}"#;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        let link = folder.path().join("settings.json.bad");
+        fs::write(&path, unreadable).unwrap();
+        std::os::unix::fs::symlink("settings.json", &link).unwrap();
+        let file = SettingsFile::new(&path);
+        let change = SettingChange::Icons(IconSet::Color);
+        let backup = file.change(&[change], Settings::default()).unwrap();
+        let copy = folder.path().join("settings.json.bad2");
+        assert_eq!(backup.as_ref(), Some(&copy));
+        assert_eq!(fs::read_to_string(copy).unwrap(), unreadable);
+        assert_eq!(file.load().unwrap().icons(), IconSet::Color);
+        assert!(fs::symlink_metadata(link).unwrap().is_symlink());
     }
 
     /// `/dev/null` takes the content but refuses to flush it.
