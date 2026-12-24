@@ -8,7 +8,7 @@ use gpui_kit::{
     div, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use kitban_core::{Filter, Workspace};
+use kitban_core::{ColumnOrder, Filter, Workspace};
 use kitban_github::Access;
 
 use crate::assets::sleeping_cat;
@@ -16,7 +16,7 @@ use crate::board_view::{BoardView, ColumnMoved};
 use crate::controls::{other_button, panel, warning_box};
 use crate::filter_bar::{FilterBar, FilterChanged};
 use crate::icons::IconSet;
-use crate::settings::SettingChange;
+use crate::settings::{ColumnMove, SettingChange};
 use crate::timeline_view::TimelineView;
 use crate::title_bar::{lockup, title_bar};
 use crate::{settings_view, theme};
@@ -114,12 +114,16 @@ impl Shell {
         today: Date,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.subscribe(&board, |this, board, _: &ColumnMoved, cx| {
+        cx.subscribe(&board, |this, board, moved: &ColumnMoved, cx| {
             // The status filter lists the columns in the same order.
             this.filters_stale = true;
-            let order = board.read(cx).workspace().column_order.clone();
-            cx.emit(ShellEvent::SettingsChanged(SettingChange::ColumnOrder(
-                order,
+            let moved = ColumnMove {
+                column: moved.column.clone(),
+                placement: moved.placement.clone(),
+                order: board.read(cx).workspace().column_order.clone(),
+            };
+            cx.emit(ShellEvent::SettingsChanged(SettingChange::ColumnMove(
+                moved,
             )));
             cx.notify();
         })
@@ -164,6 +168,15 @@ impl Shell {
             status: status.into(),
             column: column.into(),
         }));
+        cx.notify();
+    }
+
+    /// Shows the columns in the order that was saved, which may have moves
+    /// that another copy of Kitban made.
+    pub(crate) fn set_column_order(&mut self, order: ColumnOrder, cx: &mut Context<Self>) {
+        self.board
+            .update(cx, |board, cx| board.set_column_order(order, cx));
+        self.filters_stale = true;
         cx.notify();
     }
 

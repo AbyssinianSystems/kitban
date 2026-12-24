@@ -807,9 +807,16 @@ impl Session {
             return;
         };
         let held = Settings::new(&self.columns, &self.column_order, IconSet::current(cx));
+        let moved = matches!(change, SettingChange::ColumnMove(_));
         match file.change(change, &mut self.unsaved_settings, held) {
             Ok(backup) => {
                 self.settings_error = None;
+                // Another copy of Kitban may have moved or placed columns since.
+                let order = self.unsaved_settings.saved_column_order();
+                if moved && order != self.column_order {
+                    self.column_order = order.clone();
+                    shell.update(cx, |shell, cx| shell.set_column_order(order, cx));
+                }
                 if let Some(backup) = backup
                     && !self.settings_backups.contains(&backup)
                 {
@@ -837,7 +844,7 @@ impl Session {
                     format!("The column {column} for {status} was"),
                     "choose it".into(),
                 ),
-                SettingChange::ColumnOrder(_) => {
+                SettingChange::ColumnMove(_) => {
                     ("Your column order was".into(), "move a column".into())
                 }
             };

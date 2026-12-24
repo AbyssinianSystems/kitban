@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
-use kitban_core::{ColumnMap, ColumnOrder};
+use kitban_core::{ColumnKey, ColumnMap, ColumnOrder, ColumnPlacement};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -78,24 +78,69 @@ impl Settings {
                 columns.set(status, column);
                 self.columns = saved_columns(&columns);
             }
-            SettingChange::ColumnOrder(order) => {
-                // Another copy of Kitban may have placed columns this one has
-                // never seen.
-                let mut order = order.clone();
-                order.keep_places_of(&self.column_order());
+            SettingChange::ColumnMove(moved) => {
+                // The order in the file may have moves that another copy of
+                // Kitban made, so it takes this one move and not the whole order.
+                let mut order = self.column_order();
+                order.add_missing(&moved.order);
+                order.place(&moved.column, &moved.placement);
                 self.column_order = saved_order(&order);
             }
             SettingChange::Icons(icons) => self.icons = SavedIcons::Known(*icons),
         }
     }
 
-    /// Whether the setting that `change` is about is the same in `other`.
+    /// Makes `changes` in turn. Column moves are left out if the columns their
+    /// window knows are already in the order it shows. Making them again could
+    /// end in another order, and would take a column that only another copy of
+    /// Kitban placed out of its place.
+    fn apply_all(&mut self, changes: &[SettingChange]) {
+        let shown = changes.iter().rev().find_map(|change| match change {
+            SettingChange::ColumnMove(moved) => Some(&moved.order),
+            _ => None,
+        });
+        let moved = shown.is_some_and(|shown| {
+            let mut order = self.column_order();
+            order.add_missing(shown);
+            let moved = order.shared_with(shown) == *shown;
+            if moved {
+                self.column_order = saved_order(&order);
+            }
+            moved
+        });
+        for change in changes {
+            if !(moved && matches!(change, SettingChange::ColumnMove(_))) {
+                self.apply(change);
+            }
+        }
+    }
+
+    /// Whether these settings, read from the file, leave `change` to be made,
+    /// given what the file had at the last look. They do not if another copy of
+    /// Kitban picked that setting since.
+    fn leaves(&self, seen: &Self, change: &SettingChange) -> bool {
+        let SettingChange::ColumnMove(moved) = change else {
+            return self.agrees_with(seen, change);
+        };
+        // Other columns that moved do not stand in the way. Only the columns
+        // the window knows count, and the other copy moved this one if the
+        // rest are in the same order as before.
+        let before = seen.column_order().shared_with(&moved.order);
+        let now = self.column_order().shared_with(&moved.order);
+        before == now || before.without(&moved.column) != now.without(&moved.column)
+    }
+
+    /// Whether the setting that `change` is about is the same in `other`. Of the
+    /// column order, only the columns that both have count.
     fn agrees_with(&self, other: &Self, change: &SettingChange) -> bool {
         match change {
             SettingChange::Column { status, .. } => {
                 self.columns().column(status) == other.columns().column(status)
             }
-            SettingChange::ColumnOrder(_) => self.column_order() == other.column_order(),
+            SettingChange::ColumnMove(_) => {
+                let (one, other) = (self.column_order(), other.column_order());
+                one.shared_with(&other) == other.shared_with(&one)
+            }
             SettingChange::Icons(_) => self.icons == other.icons,
         }
     }
@@ -116,8 +161,17 @@ fn saved_order(order: &ColumnOrder) -> Vec<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingChange {
     Column { status: String, column: String },
-    ColumnOrder(ColumnOrder),
+    ColumnMove(ColumnMove),
     Icons(IconSet),
+}
+
+/// A column the user moved on the board.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnMove {
+    pub column: ColumnKey,
+    pub placement: ColumnPlacement,
+    /// The order in the window after the move, with every column it knows.
+    pub order: ColumnOrder,
 }
 
 impl SettingChange {
@@ -127,7 +181,7 @@ impl SettingChange {
             (Self::Column { status: one, .. }, Self::Column { status: other, .. }) => {
                 one.trim().to_lowercase() == other.trim().to_lowercase()
             }
-            (Self::ColumnOrder(_), Self::ColumnOrder(_)) | (Self::Icons(_), Self::Icons(_)) => true,
+            (Self::ColumnMove(_), Self::ColumnMove(_)) | (Self::Icons(_), Self::Icons(_)) => true,
             _ => false,
         }
     }
@@ -155,6 +209,12 @@ impl UnsavedChanges {
         }
     }
 
+    /// The column order in the file as last read or saved. After a save, it has
+    /// the moves that other copies of Kitban made too.
+    pub fn saved_column_order(&self) -> ColumnOrder {
+        self.seen.column_order()
+    }
+
     /// The changes that will not be made again, because the file has a newer
     /// choice that this window does not show.
     pub fn given_up(&self) -> &[SettingChange] {
@@ -167,7 +227,7 @@ impl UnsavedChanges {
         let seen = std::mem::replace(&mut self.seen, saved.clone());
         let (kept, given_up) = std::mem::take(&mut self.changes)
             .into_iter()
-            .partition(|change| saved.agrees_with(&seen, change));
+            .partition(|change| saved.leaves(&seen, change));
         self.changes = kept;
         for change in given_up {
             self.forget_given_up(&change);
@@ -250,9 +310,7 @@ impl SettingsFile {
                 (held.clone(), backup)
             }
         };
-        for change in &unsaved.changes {
-            settings.apply(change);
-        }
+        settings.apply_all(&unsaved.changes);
         match (self.save(&settings), backup) {
             (Ok(()), backup) => {
                 unsaved.changes.clear();
@@ -467,15 +525,176 @@ mod tests {
         }
     }
 
+    fn order(names: &[&str]) -> ColumnOrder {
+        names.iter().collect()
+    }
+
+    /// Moves `column` before `anchor` in the order a window shows, and returns
+    /// the change that the window then saves.
+    fn move_before(shown: &mut ColumnOrder, column: &str, anchor: &str) -> SettingChange {
+        let column = ColumnKey::Status(column.into());
+        let placement = ColumnPlacement::Before(ColumnKey::Status(anchor.into()));
+        assert!(shown.place(&column, &placement));
+        SettingChange::ColumnMove(ColumnMove {
+            column,
+            placement,
+            order: shown.clone(),
+        })
+    }
+
     #[test]
-    fn a_retry_leaves_a_newer_column_order_alone() {
-        let change = SettingChange::ColumnOrder(["done", "todo"].into_iter().collect());
-        let before = r#"{"column_order": ["todo", "done"]}"#;
-        let newer = r#"{"column_order": ["todo", "ready", "done"]}"#;
-        let settings = retry(change.clone(), before, &[before], newer);
-        assert_eq!(settings.column_order, ["todo", "ready", "done"]);
-        let settings = retry(change, before, &[before], before);
-        assert_eq!(settings.column_order, ["done", "todo"]);
+    fn a_retried_column_move_gives_way_only_to_a_newer_place_for_that_column() {
+        let before = r#"{"column_order": ["todo", "doing", "done"]}"#;
+        let change = move_before(&mut order(&["todo", "doing", "done"]), "done", "todo");
+        for (after, kept) in [
+            (before, ["done", "todo", "doing"].as_slice()),
+            // Another copy placed a column this window has never seen.
+            (
+                r#"{"column_order": ["todo", "ready", "doing", "done"]}"#,
+                &["done", "todo", "ready", "doing"],
+            ),
+            // It moved another column.
+            (
+                r#"{"column_order": ["doing", "todo", "done"]}"#,
+                &["doing", "done", "todo"],
+            ),
+            // It moved the same one, which is the newer choice.
+            (
+                r#"{"column_order": ["todo", "done", "doing"]}"#,
+                &["todo", "done", "doing"],
+            ),
+        ] {
+            let settings = retry(change.clone(), before, &[before], after);
+            assert_eq!(settings.column_order, kept, "{after}");
+        }
+    }
+
+    /// A copy of Kitban that shows `shown` and has read the settings file.
+    struct Copy {
+        shown: ColumnOrder,
+        unsaved: UnsavedChanges,
+    }
+
+    impl Copy {
+        fn open(file: &SettingsFile, columns: &[&str]) -> Self {
+            let seen = file.load().unwrap();
+            let mut shown = seen.column_order();
+            shown.add_missing(&order(columns));
+            let unsaved = UnsavedChanges::new(seen);
+            Self { shown, unsaved }
+        }
+
+        /// Moves a column as the window does, which then shows what was saved.
+        fn drag(&mut self, file: &SettingsFile, column: &str, anchor: &str) -> io::Result<()> {
+            let change = move_before(&mut self.shown, column, anchor);
+            let held = Settings::new(&ColumnMap::default(), &self.shown, IconSet::default());
+            file.change(change, &mut self.unsaved, held)?;
+            self.shown = self.unsaved.saved_column_order();
+            Ok(())
+        }
+    }
+
+    const SAMPLE: [&str; 4] = ["todo", "in progress", "in review", "done"];
+
+    #[test]
+    fn moves_of_different_columns_in_two_copies_are_both_kept() {
+        for (written, both) in [
+            (None, ["done", "todo", "in review", "in progress"]),
+            (
+                Some(r#"{"column_order": ["in progress", "todo"]}"#),
+                ["in review", "in progress", "done", "todo"],
+            ),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let file = SettingsFile::new(folder.path().join("settings.json"));
+            if let Some(written) = written {
+                fs::write(&file.path, written).unwrap();
+            }
+            let mut first = Copy::open(&file, &SAMPLE);
+            let mut second = Copy::open(&file, &SAMPLE);
+            second.drag(&file, "done", "todo").unwrap();
+            first.drag(&file, "in review", "in progress").unwrap();
+            let saved = file.load().unwrap().column_order();
+            assert_eq!(saved, order(&both));
+            // The copy that saved last shows both moves.
+            assert_eq!(first.shown, saved);
+            assert!(first.unsaved.given_up().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_column_only_another_copy_placed_is_taken_over_with_a_move() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = SettingsFile::new(folder.path().join("settings.json"));
+        let mut copy = Copy::open(&file, &["todo", "done"]);
+        fs::write(&file.path, r#"{"column_order": ["ready", "todo", "done"]}"#).unwrap();
+        copy.drag(&file, "done", "todo").unwrap();
+        assert_eq!(copy.shown, order(&["ready", "done", "todo"]));
+        assert_eq!(file.load().unwrap().column_order(), copy.shown);
+    }
+
+    #[test]
+    fn moves_made_while_saving_fails_are_all_kept() {
+        let before = r#"{"column_order": ["a", "b", "c", "d"]}"#;
+        for (meanwhile, kept) in [
+            (before, ["c", "b", "a", "d"]),
+            // Another copy moved a column that this one left alone.
+            (
+                r#"{"column_order": ["d", "a", "b", "c"]}"#,
+                ["a", "d", "c", "b"],
+            ),
+            // It made the same moves. Making both again would give a, c, b.
+            (
+                r#"{"column_order": ["c", "b", "a", "d"]}"#,
+                ["c", "b", "a", "d"],
+            ),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let file = SettingsFile::new(folder.path().join("settings.json"));
+            fs::write(&file.path, before).unwrap();
+            let mut copy = Copy::open(&file, &[]);
+            // A folder where a save writes its draft makes the save fail.
+            let draft = folder.path().join("settings.json.new");
+            fs::create_dir(&draft).unwrap();
+            copy.drag(&file, "a", "d").unwrap_err();
+            copy.drag(&file, "c", "b").unwrap_err();
+            assert_eq!(copy.shown, order(&["c", "b", "a", "d"]));
+            assert_eq!(fs::read_to_string(&file.path).unwrap(), before);
+            fs::remove_dir(&draft).unwrap();
+
+            fs::write(&file.path, meanwhile).unwrap();
+            let icons = SettingChange::Icons(IconSet::Color);
+            let held = Settings::new(&ColumnMap::default(), &copy.shown, IconSet::Color);
+            file.change(icons, &mut copy.unsaved, held).unwrap();
+            assert_eq!(file.load().unwrap().column_order(), order(&kept));
+            assert!(copy.unsaved.given_up().is_empty(), "{meanwhile}");
+        }
+    }
+
+    #[test]
+    fn a_move_that_is_in_the_file_is_not_given_up_for_a_column_placed_beside_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = SettingsFile::new(folder.path().join("settings.json"));
+        fs::write(&file.path, r#"{"column_order": ["todo", "done"]}"#).unwrap();
+        let mut copy = Copy::open(&file, &[]);
+        let draft = folder.path().join("settings.json.new");
+        fs::create_dir(&draft).unwrap();
+        copy.drag(&file, "done", "todo").unwrap_err();
+
+        // Another copy made the same move, and placed a column of its own.
+        let newer = r#"{"column_order": ["done", "ready", "todo"]}"#;
+        fs::write(&file.path, newer).unwrap();
+        let held = Settings::new(&ColumnMap::default(), &copy.shown, IconSet::Color);
+        let icons = SettingChange::Icons(IconSet::Color);
+        assert!(
+            file.change(icons.clone(), &mut copy.unsaved, held.clone())
+                .is_err()
+        );
+        assert!(copy.unsaved.given_up().is_empty());
+        fs::remove_dir(&draft).unwrap();
+        file.change(icons, &mut copy.unsaved, held).unwrap();
+        assert!(copy.unsaved.given_up().is_empty());
+        assert_eq!(file.load().unwrap().column_order, ["done", "ready", "todo"]);
     }
 
     #[test]
@@ -519,13 +738,14 @@ mod tests {
             status: status.into(),
             column: column.into(),
         };
-        let order = |names: [&str; 2]| names.into_iter().collect::<ColumnOrder>();
-        let before = r#"{"columns": {}, "column_order": ["todo", "done"]}"#;
-        let newer = r#"{"columns": {"ready": "Done"}, "column_order": ["done", "ready", "todo"],
-            "icons": "solid"}"#;
+        let before = r#"{"columns": {}, "column_order": ["todo", "doing", "done"]}"#;
+        // Another copy moved "done" too, to another place.
+        let newer = r#"{"columns": {"ready": "Done"}, "icons": "solid",
+            "column_order": ["todo", "done", "ready", "doing"]}"#;
+        let mut dragged = order(&["todo", "doing", "done"]);
         let picked = [
             ready("Ready", "Todo"),
-            SettingChange::ColumnOrder(order(["done", "todo"])),
+            move_before(&mut dragged, "done", "todo"),
             SettingChange::Icons(IconSet::Color),
         ];
         // What a window shows after each pick.
@@ -565,7 +785,7 @@ mod tests {
         let again = ready("ready", "Doing");
         file.change(again, &mut unsaved, held.clone()).unwrap();
         assert_eq!(unsaved.given_up(), &picked[1..]);
-        let again = SettingChange::ColumnOrder(order(["todo", "done"]));
+        let again = move_before(&mut dragged, "doing", "done");
         file.change(again, &mut unsaved, held.clone()).unwrap();
         assert_eq!(unsaved.given_up(), &picked[2..]);
 
