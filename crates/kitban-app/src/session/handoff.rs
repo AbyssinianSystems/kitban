@@ -243,18 +243,19 @@ impl Session {
         &mut self,
         item: ItemId,
         text: String,
+        send: u64,
         shell: &Entity<Shell>,
         cx: &mut Context<Self>,
     ) {
         let Some(routine) = self.handoff.routine.clone() else {
             let sent = Err(NotSent::refused("Set up a routine in Settings first."));
-            return shell.update(cx, |shell, cx| shell.finish_draft(&item, sent, cx));
+            return shell.update(cx, |shell, cx| shell.finish_draft(send, sent, cx));
         };
         let claude = self.handoff.claude.clone();
-        let send = cx.background_spawn(async move { claude.send(&routine, &text) });
+        let call = cx.background_spawn(async move { claude.send(&routine, &text) });
         let shell = shell.downgrade();
         cx.spawn(async move |this, cx| {
-            let sent = send.await;
+            let sent = call.await;
             this.update(cx, |this, cx| {
                 if let Ok(sent) = &sent {
                     this.handoff.sent.insert(item.clone(), sent.session.clone());
@@ -264,7 +265,7 @@ impl Session {
             .ok();
             shell
                 .update(cx, |shell, cx| {
-                    shell.finish_draft(&item, sent.map(drop), cx);
+                    shell.finish_draft(send, sent.map(drop), cx);
                 })
                 .ok();
         })

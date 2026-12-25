@@ -100,7 +100,8 @@ pub enum ShellEvent {
     /// Find out what a card says, to show it before it goes to Claude.
     ReadCard(ItemId),
     /// Send this text for the card to Claude. The user has read it.
-    SendCard(ItemId, String),
+    /// The number goes back with the answer.
+    SendCard(ItemId, String, u64),
 }
 
 /// The open projects: the title bar, the sidebar and whichever screen is open.
@@ -507,6 +508,7 @@ impl Render for Shell {
                             .min_w_0()
                             .h_full()
                             .children(self.render_problems(cx))
+                            .children(self.render_unsent(cx))
                             .children(self.render_permission(cx))
                             .children(header)
                             .child(div().flex_1().min_h_0().w_full().child(content)),
