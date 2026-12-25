@@ -3,6 +3,7 @@ extern crate gpui_kit as gpui;
 mod assets;
 mod board_view;
 mod card_parts;
+mod claude;
 mod columns_view;
 mod controls;
 mod filter_bar;
@@ -20,8 +21,14 @@ pub mod theme;
 mod timeline_view;
 mod title_bar;
 
+/// A stand-in server for the tests of several modules.
+#[cfg(test)]
+#[path = "../../kitban-github/tests/stand_in/mod.rs"]
+mod stand_in;
+
 pub use assets::Assets;
 pub use board_view::BoardView;
+pub use claude::Claude;
 pub use projects_file::{OpenProjects, ProjectsFile};
 pub use sample::sample_workspace;
 pub use session::{Files, Session, SessionWindow};

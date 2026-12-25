@@ -3,8 +3,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Div, DragMoveEvent, EventEmitter, ListAlignment, ListState,
@@ -16,7 +19,8 @@ use kitban_core::{
     Workspace,
 };
 
-use crate::card_parts::{Chip, Phase, assignees, closed_mark, days, number};
+use crate::card_parts::{Chip, Phase, assignees, closed_mark, days, number, sent_mark};
+use crate::claude::Handoffs;
 use crate::icons::{KindIcon, StatusIcon};
 use crate::theme;
 
@@ -106,6 +110,9 @@ pub struct ColumnMoved {
     pub placement: ColumnPlacement,
 }
 
+/// The user asked to send a card to Claude.
+pub struct SendToClaude(pub ItemId);
+
 /// A column as it was last arranged, so that drawing a frame does not go through
 /// every card.
 struct ArrangedColumn {
@@ -119,13 +126,15 @@ struct ArrangedColumn {
 }
 
 /// Shows the cards and lets the user drag them and the columns. Emits each
-/// [`Move`] of a card it made, and [`ColumnMoved`].
+/// [`Move`] of a card it made, [`ColumnMoved`] and [`SendToClaude`].
 pub struct BoardView {
     /// Call [`Self::arrange`] after every change to this.
     workspace: Workspace,
     columns: Vec<ArrangedColumn>,
     /// For each project, the columns that take its cards.
     accepting: Vec<Rc<[ColumnKey]>>,
+    /// Whether cards can go to Claude, and which went.
+    handoffs: Handoffs,
     /// The column whose header is held down.
     held: Option<ColumnKey>,
     /// Whether more projects are on their way.
@@ -140,6 +149,7 @@ pub struct BoardView {
 
 impl EventEmitter<Move> for BoardView {}
 impl EventEmitter<ColumnMoved> for BoardView {}
+impl EventEmitter<SendToClaude> for BoardView {}
 
 impl BoardView {
     pub fn new(workspace: Workspace) -> Self {
@@ -147,6 +157,7 @@ impl BoardView {
             workspace,
             columns: vec![],
             accepting: vec![],
+            handoffs: Handoffs::default(),
             held: None,
             loading: false,
             drop_below: false,
@@ -247,6 +258,13 @@ impl BoardView {
         self.workspace.column_order = order;
         self.arrange();
         cx.notify();
+    }
+
+    pub(crate) fn set_handoffs(&mut self, handoffs: Handoffs, cx: &mut Context<Self>) {
+        if self.handoffs != handoffs {
+            self.handoffs = handoffs;
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
@@ -488,8 +506,29 @@ impl BoardView {
         });
         // In a finished column it goes without saying.
         let closed = item.closed && column.phase != Phase::Done;
-        let footer =
-            closed || labels.is_some() || item.dates.is_some() || !item.assignees.is_empty();
+        let sent = self.handoffs.sent.get(&id).map(|run| {
+            let mark = sent_mark().id(element_id("sent", &id.0)).test_support();
+            let Some(run) = run.clone() else { return mark };
+            mark.cursor_pointer()
+                .hover(|style| style.bg(theme::TEAL_TINT))
+                .on_click(move |_, _, cx| cx.open_url(&run))
+        });
+        let send = self.handoffs.routine.is_some().then(|| {
+            let id = id.clone();
+            Button::new(element_id("send", &id.0))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Bot)
+                .tooltip("Send to Claude")
+                .accessibility_label("Send to Claude")
+                .text_color(theme::TEXT_MUTED)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SendToClaude(id.clone()))))
+        });
+        let footer = closed
+            || sent.is_some()
+            || labels.is_some()
+            || item.dates.is_some()
+            || !item.assignees.is_empty();
         let footer = footer.then(|| {
             h_flex()
                 .flex_wrap()
@@ -502,6 +541,7 @@ impl BoardView {
                     let mark = closed_mark().id(element_id("closed", &id.0));
                     this.child(mark.test_support())
                 })
+                .children(sent)
                 .children(labels)
                 .children(item.dates.map(|dates| div().flex_none().child(days(dates))))
                 .when(!item.assignees.is_empty(), |this| {
@@ -562,7 +602,8 @@ impl BoardView {
                     .text_color(theme::TEXT_MUTED)
                     .child(KindIcon(item.kind))
                     .child(div().flex_1().min_w_0().truncate().child(source))
-                    .children(number(&card)),
+                    .children(number(&card))
+                    .children(send),
             )
             .child(
                 div()

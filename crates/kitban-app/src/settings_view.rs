@@ -1,7 +1,7 @@
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{ClickEvent, Context, Div, div, px};
+use gpui_kit::{AnyElement, ClickEvent, Context, Div, TestSupportExt as _, div, px};
 use kitban_core::Workspace;
 
 use crate::controls::panel;
@@ -9,29 +9,48 @@ use crate::icons::{IconSet, preview};
 use crate::shell::Shell;
 use crate::{columns_view, theme};
 
-pub fn render(workspace: &Workspace, cx: &Context<Shell>) -> impl IntoElement + use<> {
-    div().id("settings").size_full().overflow_y_scroll().child(
-        v_flex()
-            .max_w(px(920.))
-            .px_5()
-            .pt_6()
-            .pb_10()
-            .gap_8()
-            .text_sm()
-            .child(div().text_size(px(18.)).font_semibold().child("Settings"))
-            .child(
-                section("Icons", "How statuses, cards and the sidebar are drawn.")
-                    .child(icon_sets(cx)),
-            )
-            .child(
-                section(
-                    "Status columns",
-                    "Choose the board column for each status. A choice applies to every \
-                         project that uses the name, and changes nothing on GitHub.",
+/// `claude` is the part about Claude, which the shell draws.
+pub fn render(
+    workspace: &Workspace,
+    claude: AnyElement,
+    cx: &Context<Shell>,
+) -> impl IntoElement + use<> {
+    div()
+        .id("settings")
+        .test_support()
+        .size_full()
+        .overflow_y_scroll()
+        .child(
+            v_flex()
+                .max_w(px(920.))
+                .px_5()
+                .pt_6()
+                .pb_10()
+                .gap_8()
+                .text_sm()
+                .child(div().text_size(px(18.)).font_semibold().child("Settings"))
+                .child(
+                    section("Icons", "How statuses, cards and the sidebar are drawn.")
+                        .child(icon_sets(cx)),
                 )
-                .child(columns_view::render(workspace, cx)),
-            ),
-    )
+                .child(
+                    section(
+                        "Status columns",
+                        "Choose the board column for each status. A choice applies to every \
+                         project that uses the name, and changes nothing on GitHub.",
+                    )
+                    .child(columns_view::render(workspace, cx)),
+                )
+                .child(
+                    section(
+                        "Claude",
+                        "Send a card from the board to a Claude Code routine. On claude.ai, add \
+                         an API trigger to the routine and paste its URL and token here. The \
+                         token is kept in this computer's credential store.",
+                    )
+                    .child(claude),
+                ),
+        )
 }
 
 fn section(title: &'static str, about: &'static str) -> Div {

@@ -34,6 +34,8 @@ use crate::shell::{Progress, Shell, ShellEvent, Source};
 use crate::theme;
 use crate::title_bar::{lockup, title_bar};
 
+mod handoff;
+
 /// Where the sign-in is kept in the system's credential store. Not GitHub's own
 /// address, so it cannot collide with what Git or other tools store.
 const CREDENTIAL: &str = "https://github.com/AbyssinianSystems/kitban";
@@ -155,6 +157,8 @@ pub struct Session {
     /// The issues those checks read while projects were loading, by reference,
     /// and whether each was closed. What loads may be from before that.
     states_read: Vec<(String, bool)>,
+    /// Where cards go when the user sends them to Claude.
+    handoff: handoff::Handoff,
 }
 
 enum Stage {
@@ -220,7 +224,9 @@ impl Session {
             mover: Task::ready(()),
             state_checks: HashMap::new(),
             states_read: vec![],
+            handoff: handoff::Handoff::default(),
         };
+        session.restore_routine(cx);
         session.restore(cx);
         session
     }
@@ -920,6 +926,7 @@ impl Session {
         let shell = cx.new(|cx| Shell::new(board, source, today, cx));
         shell.update(cx, |shell, cx| {
             shell.set_settings_problems(self.settings_problems(), cx);
+            shell.set_handoffs(self.handoffs(), cx);
         });
         cx.subscribe(&shell, |this, shell, event, cx| match event {
             ShellEvent::ChooseProjects if this.token.is_none() => {
@@ -957,6 +964,12 @@ impl Session {
             }
             ShellEvent::SettingsChanged(change) => {
                 this.keep_settings(change.clone(), &shell, cx);
+            }
+            ShellEvent::ConnectClaude(pasted) => this.connect_claude(pasted, &shell, cx),
+            ShellEvent::DisconnectClaude => this.disconnect_claude(cx),
+            ShellEvent::ReadCard(item) => this.read_card(item.clone(), &shell, cx),
+            ShellEvent::SendCard(item, text) => {
+                this.send_card(item.clone(), text.clone(), &shell, cx);
             }
         })
         .detach();

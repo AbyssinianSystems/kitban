@@ -52,10 +52,6 @@ impl SharedToken {
 }
 
 #[cfg(test)]
-#[path = "../../kitban-github/tests/stand_in/mod.rs"]
-mod stand_in;
-
-#[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::thread;
@@ -64,8 +60,8 @@ mod tests {
     use jiff::SignedDuration;
     use serde_json::json;
 
-    use super::stand_in::stand_in;
     use super::*;
+    use crate::stand_in::stand_in;
 
     /// A token that needs no refresh yet, but does after `delay`.
     fn token(delay: SignedDuration) -> Token {

@@ -8,11 +8,12 @@ use gpui_kit::{
     div, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use kitban_core::{ColumnMap, ColumnOrder, Filter, Workspace};
+use kitban_core::{ColumnMap, ColumnOrder, Filter, ItemId, Workspace};
 use kitban_github::Access;
 
 use crate::assets::sleeping_cat;
-use crate::board_view::{BoardView, ColumnMoved};
+use crate::board_view::{BoardView, ColumnMoved, SendToClaude};
+use crate::claude::Pasted;
 use crate::controls::{other_button, panel, warning_box};
 use crate::filter_bar::{FilterBar, FilterChanged};
 use crate::icons::IconSet;
@@ -20,6 +21,8 @@ use crate::settings::{ColumnMove, SettingChange};
 use crate::timeline_view::TimelineView;
 use crate::title_bar::{lockup, title_bar};
 use crate::{settings_view, theme};
+
+mod handoff;
 
 /// Windows below this width show the sidebar as icons only and leave out
 /// how recent the projects are.
@@ -90,6 +93,14 @@ pub enum ShellEvent {
     /// The user changed which column a status goes in, the order of the columns,
     /// or the icons.
     SettingsChanged(SettingChange),
+    /// Send cards to the routine with this trigger from now on.
+    ConnectClaude(Pasted),
+    /// Forget the routine.
+    DisconnectClaude,
+    /// Find out what a card says, to show it before it goes to Claude.
+    ReadCard(ItemId),
+    /// Send this text for the card to Claude. The user has read it.
+    SendCard(ItemId, String),
 }
 
 /// The open projects: the title bar, the sidebar and whichever screen is open.
@@ -105,6 +116,7 @@ pub struct Shell {
     filters_stale: bool,
     /// What went wrong with the settings, in words for the user.
     settings_problems: Vec<SharedString>,
+    claude: handoff::ClaudeSeat,
 }
 
 impl Shell {
@@ -128,6 +140,10 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        cx.subscribe(&board, |this, _, SendToClaude(item), cx| {
+            this.start_draft(item.clone(), cx);
+        })
+        .detach();
         Self {
             board,
             source,
@@ -137,6 +153,7 @@ impl Shell {
             filters: None,
             filters_stale: true,
             settings_problems: vec![],
+            claude: handoff::ClaudeSeat::default(),
         }
     }
 
@@ -441,7 +458,10 @@ impl Render for Shell {
         };
         let (shown, all) = self.workspace(cx).count();
         let content = match self.screen {
-            Screen::Settings => settings_view::render(self.workspace(cx), cx).into_any_element(),
+            Screen::Settings => {
+                let claude = self.render_claude_settings(window, cx);
+                settings_view::render(self.workspace(cx), claude, cx).into_any_element()
+            }
             _ if shown == 0 && all > 0 => self.render_no_cards(&filters).into_any_element(),
             Screen::Board => self.board.clone().into_any_element(),
             Screen::Timeline => {
@@ -470,6 +490,7 @@ impl Render for Shell {
         });
         let width = window.viewport_size().width;
         v_flex()
+            .relative()
             .size_full()
             .bg(theme::BACKGROUND)
             .text_color(theme::TEXT)
@@ -491,5 +512,6 @@ impl Render for Shell {
                             .child(div().flex_1().min_h_0().w_full().child(content)),
                     ),
             )
+            .children(self.render_draft(cx))
     }
 }
