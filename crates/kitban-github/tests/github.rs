@@ -405,6 +405,54 @@ fn a_page_github_could_not_finish_fails_the_load() {
 }
 
 #[test]
+fn a_page_that_does_not_say_where_the_next_one_starts_fails_the_load() {
+    let mut lost = page(Some("next-page"), vec![hidden_item("i1")]);
+    lost["data"]["node"]["items"]["pageInfo"]["endCursor"] = Value::Null;
+    let server = stand_in(vec![(200, "", lost)]);
+
+    let error = server
+        .github
+        .load_project(&token(), &ProjectId("P1".into()))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "GitHub sent an answer Kitban does not understand: \
+         the project has more items, but not where they start"
+    );
+}
+
+#[test]
+fn an_item_on_two_pages_loads_once_as_the_later_page_has_it() {
+    let draft = |id: &str, status: &str| {
+        json!({
+            "id": id,
+            "status": {"__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": status},
+            "fieldValues": {"nodes": []},
+            "content": {"__typename": "DraftIssue", "title": id, "assignees": {"nodes": []}},
+        })
+    };
+    let first = vec![draft("i1", "s1"), hidden_item("h1"), draft("i2", "s1")];
+    let second = vec![draft("i3", "s1"), draft("i1", "s2"), hidden_item("h1")];
+    let server = stand_in(vec![
+        (200, "", page(Some("next-page"), first)),
+        (200, "", page(None, second)),
+    ]);
+
+    let loaded = server
+        .github
+        .load_project(&token(), &ProjectId("P1".into()))
+        .unwrap();
+    let items: Vec<_> = loaded
+        .project
+        .items
+        .iter()
+        .map(|item| (item.id.0.as_str(), item.status.as_ref().unwrap().0.as_str()))
+        .collect();
+    assert_eq!(items, [("i2", "s1"), ("i3", "s1"), ("i1", "s2")]);
+    assert_eq!(loaded.hidden_items, 1);
+}
+
+#[test]
 fn an_error_that_nulls_part_of_a_project_fails_the_load() {
     let draft = json!({
         "id": "i1",
