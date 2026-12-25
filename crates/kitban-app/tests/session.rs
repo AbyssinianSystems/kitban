@@ -588,11 +588,12 @@ fn settings_lost_while_open_are_saved_again(cx: &mut TestAppContext) {
             None => std::fs::remove_file(&path).unwrap(),
         }
         click(cx, window, "Color");
-        let mut saved = json!({"columns": {"backlog": "Todo"}, "icons": "color"});
-        if now.is_some() {
-            saved["old_settings"] = "settings.json.bad".into();
-        }
-        assert_eq!(read_json(&path), saved);
+        let mut saved = read_json(&path);
+        let old = saved.as_object_mut().unwrap().remove("old_settings");
+        let copy = old.map(|old| old["copy"].clone());
+        assert_eq!(copy, now.map(|_| "settings.json.bad".into()));
+        let columns = json!({"backlog": "Todo"});
+        assert_eq!(saved, json!({"columns": columns, "icons": "color"}));
         let backup = std::fs::read_to_string(folder.path().join("settings.json.bad")).ok();
         assert_eq!(backup.as_deref(), now);
     }
@@ -717,6 +718,35 @@ fn a_copy_from_a_failed_save_is_named_after_the_original_is_deleted(cx: &mut Tes
     }
     assert_eq!(read_json(&path)["icons"], "solid");
     assert_eq!(std::fs::read_to_string(&backup).unwrap(), broken);
+}
+
+#[gpui_kit::test]
+fn a_copy_is_named_after_a_kitban_that_does_not_know_it_saved(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    std::fs::write(&path, "{ oops").unwrap();
+    let files = with_settings(SettingsFile::new(&path));
+    let server = stand_in(vec![]);
+    let window = open_with(cx, &server, files.clone());
+    click(cx, window, "sample");
+    click(cx, window, "show-settings");
+    let draft = folder.path().join("settings.json.new");
+    std::fs::create_dir(&draft).unwrap();
+    click(cx, window, "Color");
+    std::fs::remove_dir(&draft).unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    // This one opens without a file, so it never saw the old settings.
+    let later = open_with(cx, &server, files);
+    click(cx, later, "sample");
+    click(cx, later, "show-settings");
+    click(cx, later, "Solid");
+    assert!(!shows(cx, later, "problems"));
+
+    send_in_review_to_in_progress(cx, window);
+    let backup = folder.path().join("settings.json.bad");
+    assert_eq!(problems(cx, window), kept_in(&backup));
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "{ oops");
 }
 
 #[gpui_kit::test]
