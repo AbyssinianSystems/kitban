@@ -447,6 +447,11 @@ impl Session {
         answer: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
+        // The store's own words only, which never hold the sign-in.
+        if let Err(why) = &answer {
+            let what = if removal { "removed from" } else { "kept in" };
+            eprintln!("The sign-in was not {what} the system's credential store: {why}");
+        }
         self.kept_sign_in = match answer {
             // The store has what it was last asked for, so nothing is left over.
             Ok(()) => None,
