@@ -833,6 +833,44 @@ fn a_change_that_was_not_saved_gives_way_only_to_a_newer_choice(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn a_newer_choice_outlives_the_settings_file(cx: &mut TestAppContext) {
+    for lost in [None, Some("{ oops")] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        std::fs::write(&path, r#"{"columns": {}}"#).unwrap();
+        let files = with_settings(SettingsFile::new(&path));
+        let window = open_with(cx, &stand_in(vec![]), files);
+        click(cx, window, "sample");
+        click(cx, window, "show-settings");
+
+        // A folder where a save writes its draft makes the save fail.
+        let draft = folder.path().join("settings.json.new");
+        std::fs::create_dir(&draft).unwrap();
+        click(cx, window, "Color");
+        // Another copy of Kitban picks Solid, and the next save fails too.
+        std::fs::write(&path, r#"{"columns": {}, "icons": "solid"}"#).unwrap();
+        send_in_review_to_in_progress(cx, window);
+        std::fs::remove_dir(&draft).unwrap();
+
+        match lost {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        click(cx, window, "show-board");
+        drag_column(cx, window, "column-header-Done", "column-Todo");
+        let saved = read_json(&path);
+        assert_eq!(saved["icons"], "solid", "{lost:?}");
+        assert_eq!(saved["columns"]["in review"], "In progress");
+        // The window still shows Color, so the user is still told.
+        let told = "The Color icons were not saved, because another copy of Kitban";
+        assert!(problems(cx, window).starts_with(told), "{lost:?}");
+        click(cx, window, "show-settings");
+        click(cx, window, "Color");
+        assert_eq!(read_json(&path)["icons"], "color");
+    }
+}
+
+#[gpui_kit::test]
 fn unreadable_settings_that_cannot_be_copied_are_not_replaced(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     // Names end at 255 characters, so this one has no room for ".bad". The draft

@@ -125,6 +125,19 @@ impl Settings {
         }
     }
 
+    /// Takes the setting that `change` is about from `other`.
+    fn take_setting(&mut self, other: &Self, change: &SettingChange) {
+        match change {
+            SettingChange::Column { status, .. } => {
+                let mut columns = self.columns();
+                columns.set(status, other.columns().column(status));
+                self.columns = saved_columns(&columns);
+            }
+            SettingChange::ColumnMove(_) => self.column_order.clone_from(&other.column_order),
+            SettingChange::Icons(_) => self.icons = other.icons.clone(),
+        }
+    }
+
     /// Makes `changes` in turn. Column moves are left out if the columns their
     /// window knows are already in the order it shows. Making them again could
     /// end in another order, and would take a column that only another copy of
@@ -286,6 +299,15 @@ impl UnsavedChanges {
             .retain(|change| !saved.agrees_with(held, change));
     }
 
+    /// What to save when the file is gone or unreadable: `held`, which is what the
+    /// window shows, but with the newer choices that changes were given up for.
+    fn without_given_up(&self, mut held: Settings) -> Settings {
+        for change in &self.given_up {
+            held.take_setting(&self.seen, change);
+        }
+        held
+    }
+
     /// Drops what was given up for the setting that `change` is about.
     fn forget_given_up(&mut self, change: &SettingChange) {
         self.given_up.retain(|other| !other.same_setting(change));
@@ -380,8 +402,9 @@ impl SettingsFile {
     /// Makes `change`, and those in `unsaved` that no newer choice replaced, to
     /// the settings in the file as they are now, which another copy of Kitban
     /// may have saved. Other copies wait until this is done. If the file is
-    /// missing or unreadable, they are made to `held` instead, after a backup of
-    /// an unreadable one. Returns where that backup is once the unreadable file
+    /// missing or unreadable, they are made to `held` instead, with the newer
+    /// choices that earlier changes were given up for, after a backup of an
+    /// unreadable one. Returns where that backup is once the unreadable file
     /// is gone, also if an earlier call made it or another copy of Kitban did,
     /// but not if the user mended the file. After an error, `unsaved` has
     /// `change` too.
@@ -433,7 +456,7 @@ impl SettingsFile {
                         unknown: Map::new(),
                     })
                 }),
-                ..held.clone()
+                ..unsaved.without_given_up(held.clone())
             }
         });
         settings.apply_all(&unsaved.changes);
@@ -914,6 +937,22 @@ mod tests {
             .unwrap();
         assert_eq!(unsaved.given_up(), picked);
 
+        // Losing the file does not bring them back.
+        let kept = file.load().unwrap();
+        for lost in [None, Some("{ oops")] {
+            match lost {
+                Some(text) => fs::write(&path, text).unwrap(),
+                None => fs::remove_file(&path).unwrap(),
+            }
+            file.change(other.clone(), &mut unsaved, held.clone())
+                .unwrap();
+            let saved = file.load().unwrap();
+            assert_eq!(saved.columns, kept.columns, "{lost:?}");
+            assert_eq!(saved.column_order, kept.column_order, "{lost:?}");
+            assert_eq!(saved.icons, kept.icons, "{lost:?}");
+            assert_eq!(unsaved.given_up(), picked, "{lost:?}");
+        }
+
         // Picking a setting again settles that one only.
         let again = ready("ready", "Doing");
         file.change(again, &mut unsaved, held.clone()).unwrap();
@@ -921,13 +960,6 @@ mod tests {
         let again = move_before(&mut dragged, "doing", "done");
         file.change(again, &mut unsaved, held.clone()).unwrap();
         assert_eq!(unsaved.given_up(), &picked[2..]);
-
-        // Without a file, what the window shows is saved, given up or not.
-        fs::remove_file(&path).unwrap();
-        file.change(other.clone(), &mut unsaved, held.clone())
-            .unwrap();
-        assert_eq!(file.load().unwrap().icons(), IconSet::Color);
-        assert!(unsaved.given_up().is_empty());
 
         // The newer choice is the same one, so nothing was lost.
         let mut unsaved = fail_all();
