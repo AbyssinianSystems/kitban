@@ -258,8 +258,8 @@ pub struct UnsavedChanges {
     /// The settings file as last read or saved, to notice what another copy of
     /// Kitban saves after a change failed.
     seen: Settings,
-    /// When Kitban last looked at the file, if it could not read it then.
-    unreadable: Option<u64>,
+    /// The last look at the file, if Kitban could not read it then.
+    unreadable: Option<UnreadableLook>,
     /// Where the old settings are, until a save that works returns it.
     backup: Option<PathBuf>,
 }
@@ -280,7 +280,7 @@ impl UnsavedChanges {
     /// None yet, with a file that could not be read at launch.
     pub fn after_unreadable(file: Unreadable) -> Self {
         Self {
-            unreadable: Some(file.looked_at),
+            unreadable: Some(file.look),
             ..Self::default()
         }
     }
@@ -346,8 +346,17 @@ impl UnsavedChanges {
 /// A settings file that Kitban could not read.
 #[derive(Debug)]
 pub struct Unreadable {
-    looked_at: u64,
+    look: UnreadableLook,
     error: io::Error,
+}
+
+/// A look at a settings file that could not be read.
+#[derive(Clone, Debug)]
+struct UnreadableLook {
+    /// When, in milliseconds since 1970 by this computer's clock.
+    at: u64,
+    /// What the file had, if that much could be read.
+    content: Option<Vec<u8>>,
 }
 
 impl fmt::Display for Unreadable {
@@ -385,15 +394,23 @@ impl SettingsFile {
 
     /// Reads the settings, or `None` if there is no file.
     fn read(&self) -> Result<Option<Settings>, Unreadable> {
-        let looked_at = now();
-        let unreadable = |error| Unreadable { looked_at, error };
+        let at = now();
         let content = match fs::read(&self.path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            content => content.map_err(unreadable)?,
+            Err(error) => {
+                let look = UnreadableLook { at, content: None };
+                return Err(Unreadable { look, error });
+            }
+            Ok(content) => content,
         };
-        serde_json::from_slice(&content)
-            .map(Some)
-            .map_err(|error| unreadable(error.into()))
+        serde_json::from_slice(&content).map(Some).map_err(|error| {
+            let content = Some(content);
+            let look = UnreadableLook { at, content };
+            Unreadable {
+                look,
+                error: error.into(),
+            }
+        })
     }
 
     /// Where copy number `number` of an unreadable file goes, from 1.
@@ -411,6 +428,20 @@ impl SettingsFile {
         let name = old.copy.as_deref()?;
         let copy = self.path.with_file_name(name);
         (self.names_copy(name) && copy.is_file()).then_some(copy)
+    }
+
+    /// Whether the file that `old` came with took the place of the unreadable
+    /// one seen at `look`, and is not that one mended by the user. A copy with
+    /// what was seen then shows it whatever the clocks say. The clock may have
+    /// been set back since the look, and another computer that shares the folder
+    /// has its own. Without such a copy, the times are all there is to go by.
+    fn replaced_since(&self, old: &OldSettings, look: &UnreadableLook) -> bool {
+        let is_copy = || {
+            let seen = look.content.as_ref()?;
+            let kept = fs::read(self.copy_of(old)?).ok()?;
+            Some(kept == *seen)
+        };
+        old.replaced_at >= look.at || is_copy() == Some(true)
     }
 
     /// Whether `name` is one that Kitban gives to copies of this file.
@@ -448,9 +479,9 @@ impl SettingsFile {
         let saved = self.read();
         match &saved {
             Ok(Some(saved)) => {
-                if let Some(looked_at) = unsaved.unreadable.take() {
+                if let Some(look) = unsaved.unreadable.take() {
                     let replaced = match &saved.old_settings {
-                        Some(SavedOldSettings::Known(old)) if old.replaced_at >= looked_at => {
+                        Some(SavedOldSettings::Known(old)) if self.replaced_since(old, &look) => {
                             Some(old)
                         }
                         _ => None,
@@ -466,7 +497,7 @@ impl SettingsFile {
                 unsaved.see(saved, &held);
             }
             Ok(None) => {}
-            Err(file) => unsaved.unreadable = Some(file.looked_at),
+            Err(file) => unsaved.unreadable = Some(file.look.clone()),
         }
         unsaved.add(change);
         let _lock = lock?;
@@ -1172,9 +1203,9 @@ mod tests {
             fs::write(&path, "{ oops").unwrap();
             let unreadable = file.load().unwrap_err();
             let replaced_at = if later {
-                unreadable.looked_at
+                unreadable.look.at
             } else {
-                unreadable.looked_at - 1
+                unreadable.look.at - 1
             };
             let mut unsaved = UnsavedChanges::after_unreadable(unreadable);
             let old = serde_json::json!({"replaced_at": replaced_at, "copy": name});
@@ -1187,6 +1218,72 @@ mod tests {
             let expected = named.then(|| folder.path().join(COPY));
             assert_eq!(found, expected, "{later} {name}");
         }
+    }
+
+    #[test]
+    fn a_replacement_is_noticed_when_the_clock_went_back_since_the_last_look() {
+        const COPY: &str = "settings.json.bad";
+        // What the copy has, and whether the file was started over: with a copy
+        // of what was last seen it was, and otherwise the user mended it.
+        for (kept, replaced) in [("{ oops", true), ("{ earlier", false)] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("settings.json");
+            let file = SettingsFile::new(&path);
+            fs::write(&path, "{ oops").unwrap();
+            let unreadable = file.load().unwrap_err();
+            // The Kitban that saved next went by a clock an hour behind.
+            let replaced_at = unreadable.look.at - 60 * 60 * 1000;
+            let mut unsaved = UnsavedChanges::after_unreadable(unreadable);
+            fs::write(folder.path().join(COPY), kept).unwrap();
+            let old = serde_json::json!({"replaced_at": replaced_at, "copy": COPY});
+            let text = serde_json::json!({"icons": "solid", "old_settings": old}).to_string();
+            fs::write(&path, text).unwrap();
+
+            let icons = SettingChange::Icons(IconSet::Color);
+            let found = file
+                .change(icons, &mut unsaved, Settings::default())
+                .unwrap();
+            assert_eq!(found, replaced.then(|| folder.path().join(COPY)), "{kept}");
+        }
+    }
+
+    #[test]
+    fn a_pick_over_unreadable_settings_gives_way_to_a_replacement_by_a_clock_behind() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        let file = SettingsFile::new(&path);
+        fs::write(&path, "{ oops").unwrap();
+        let unreadable = file.load().unwrap_err();
+        let replaced_at = unreadable.look.at - 60 * 60 * 1000;
+        let mut unsaved = UnsavedChanges::after_unreadable(unreadable);
+        let held = Settings {
+            icons: SavedIcons::Known(IconSet::Color),
+            ..Settings::default()
+        };
+        // A folder where a save writes its draft makes the save fail.
+        let draft = folder.path().join("settings.json.new");
+        fs::create_dir(&draft).unwrap();
+        file.change(
+            SettingChange::Icons(IconSet::Color),
+            &mut unsaved,
+            held.clone(),
+        )
+        .unwrap_err();
+        fs::remove_dir(&draft).unwrap();
+
+        // Another Kitban starts the file over and picks Solid.
+        let old = serde_json::json!({"replaced_at": replaced_at, "copy": "settings.json.bad"});
+        let text = serde_json::json!({"icons": "solid", "old_settings": old}).to_string();
+        fs::write(&path, text).unwrap();
+        let unrelated = SettingChange::Column {
+            status: "Ready".into(),
+            column: "Todo".into(),
+        };
+        let found = file.change(unrelated, &mut unsaved, held).unwrap();
+
+        assert_eq!(found, Some(folder.path().join("settings.json.bad")));
+        assert_eq!(file.load().unwrap().icons(), IconSet::Solid);
+        assert_eq!(unsaved.given_up().len(), 1);
     }
 
     #[test]
