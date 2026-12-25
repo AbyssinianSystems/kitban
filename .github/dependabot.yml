@@ -22,5 +22,10 @@ updates:
       prefix: ci
       include: scope
     groups:
+      # Its own pull request, for the maintainer to read. All files have to name
+      # the same commit, so they change together.
+      release-workflows:
+        patterns: ['AbyssinianSystems/release-workflows*']
       actions:
         patterns: ['*']
+        exclude-patterns: ['AbyssinianSystems/release-workflows*']

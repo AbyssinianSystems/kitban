@@ -17,7 +17,7 @@ Read the README for setup, and CONTRIBUTING.md for branches, names, releases and
   `gh api -X PUT repos/AbyssinianSystems/kitban/pulls/N/ccr/auto_merge -f merge_method=squash`
 - Only a merge up (`merge-up/X.Y`) uses `merge_method=merge`.
 - Leave auto-merge off on a draft, and on any pull request Rihoj has to read.
-- Open a change to a release workflow (`release.yml`, `build.yml`, `merge-up.yml`, `mac-early.yml`) or a release script (`.github/scripts/release`, `scripts/package.sh`) as a draft and wait for Rihoj.
+- Open a change to a release workflow (`release.yml`, `merge-up.yml`, `mac-early.yml`), to the commit of release-workflows they name, or to what they use (`.github/release.json`, `scripts/setup-build.sh`, `scripts/package.sh`, `scripts/check-archive.sh`) as a draft and wait for Rihoj.
 - Never force-push. Never rebase `main` or a release branch.
 - Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch.
 - A work branch does not have to be up to date. To resolve a conflict, merge the target branch into it.

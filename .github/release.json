@@ -1,0 +1,11 @@
+{
+  "title": "Kitban",
+  "checks": ["check (windows-latest)", "check (ubuntu-24.04)"],
+  "cargo": ["."],
+  "files": [
+    "kitban-{tag}-x86_64-pc-windows-msvc.zip",
+    "kitban-{tag}-x86_64-unknown-linux-gnu.tar.gz",
+    "kitban-{tag}-aarch64-apple-darwin.tar.gz"
+  ],
+  "approvalNote": "Start the app from each one: a runner cannot open its window."
+}
