@@ -43,12 +43,4 @@ if touches '^\.github/scripts/' && [[ -f .github/scripts/test-check-pr.sh ]]; th
   bash .github/scripts/test-check-pr.sh
 fi
 
-if touches '^\.github/(scripts/release|workflows|rulesets)/|^Cargo\.(toml|lock)$'; then
-  if command -v node >/dev/null; then
-    node --test .github/scripts/release/*.test.mjs
-  else
-    echo "Node.js is missing, so the release script tests were skipped. CI runs them."
-  fi
-fi
-
 echo "All checks passed"

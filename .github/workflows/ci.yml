@@ -27,25 +27,18 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # aws-lc-sys's build script records short (8.3) paths under the cargo
-      # registry. Which one a crate gets depends on the order crates were
-      # unpacked in, so a restored cache points at a missing file and the crate
-      # is built again. Without short names it records the long ones. This has
-      # to run before anything is restored or unpacked.
-      - name: Stable paths for cached build scripts
-        if: runner.os == 'Windows'
-        run: fsutil behavior set disable8dot3 1
+      # Every line that uses release-workflows names the same commit, and nothing
+      # banned is used.
+      - uses: AbyssinianSystems/release-workflows/check-project@74a5c2c98505b08c6abe607648043f34863e63ef # v1.1.0
+      # Before the cache is restored: see the script.
+      - name: System packages and settings
+        shell: bash
+        run: scripts/setup-build.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Leaves behind the Windows cache saved with short names. Empty
           # elsewhere, which keeps the key as it was.
           key: ${{ runner.os == 'Windows' && 'no8dot3' || '' }}
-      - name: Install Linux libraries
-        if: runner.os == 'Linux'
-        run: >
-          sudo apt-get update && sudo apt-get install -y
-          clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev
-          libx11-xcb-dev libssl-dev libzstd-dev libvulkan1
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

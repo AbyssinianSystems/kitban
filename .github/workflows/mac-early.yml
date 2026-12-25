@@ -16,8 +16,10 @@ permissions:
 jobs:
   mac:
     if: github.event_name == 'workflow_dispatch' || github.event.created
-    uses: ./.github/workflows/build.yml
+    # The release's own build, at the commit that release.yml names.
+    uses: AbyssinianSystems/release-workflows/.github/workflows/build.yml@74a5c2c98505b08c6abe607648043f34863e63ef # v1.1.0
     with:
       sha: ${{ github.sha }}
       tag: early
+      mode: early # only a dry run saves the build cache
       systems: '["macos-latest"]'
