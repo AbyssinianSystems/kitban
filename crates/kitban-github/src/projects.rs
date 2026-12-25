@@ -60,6 +60,10 @@ pub struct LoadedProject {
     /// labels. Files kept by versions that did not count them lack it.
     #[serde(default)]
     pub incomplete_items: usize,
+    /// Whether the project changed while its pages loaded in a way that may have
+    /// left items out. Files kept by versions that did not check lack it.
+    #[serde(default)]
+    pub may_miss_items: bool,
     pub loaded_at: Timestamp,
 }
 
@@ -123,6 +127,8 @@ impl GitHub {
         let mut status_field = None;
         let mut nodes = vec![];
         let mut after = None;
+        let mut pages = 0;
+        let mut total = 0;
         loop {
             let variables = load_project::Variables {
                 id: id.0.clone(),
@@ -152,6 +158,8 @@ impl GitHub {
             if !failures.is_empty() {
                 return Err(Error::Refused(failures.join("; ")));
             }
+            pages += 1;
+            total = total.max(page.items.total_count);
             project.title = page.title;
             if let Some(
                 load_project::LoadProjectNodeOnProjectV2Field::ProjectV2SingleSelectField(field),
@@ -191,6 +199,12 @@ impl GitHub {
         });
         nodes.reverse();
 
+        // An item that moves up while the pages load can be on none of them.
+        // Pages say how many items there are, so then some are left over. The
+        // highest count is used because a deleted item could hide a missed one.
+        let may_miss_items =
+            pages > 1 && usize::try_from(total).is_ok_and(|total| nodes.len() < total);
+
         let mut hidden_items = 0;
         let mut incomplete_items = 0;
         for (node, withheld) in nodes {
@@ -207,6 +221,7 @@ impl GitHub {
             status_field,
             hidden_items,
             incomplete_items,
+            may_miss_items,
             loaded_at: Timestamp::now(),
         })
     }

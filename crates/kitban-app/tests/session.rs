@@ -61,6 +61,7 @@ fn project() -> Value {
         "title": "Plan",
         "field": null,
         "items": {
+            "totalCount": 2,
             "pageInfo": {"hasNextPage": false, "endCursor": null},
             "nodes": [
                 item("draft", json!({"__typename": "DraftIssue", "title": "Idea", "assignees": {"nodes": []}})),
@@ -1406,6 +1407,7 @@ fn plan_with(statuses: &[(&str, &str)], cards: &[(&str, &str)]) -> Value {
             "options": statuses,
         },
         "items": {
+            "totalCount": cards.len(),
             "pageInfo": {"hasNextPage": false, "endCursor": null},
             "nodes": cards,
         },
@@ -1728,6 +1730,47 @@ fn a_refresh_that_loses_the_next_page_keeps_the_cards_and_says_so(cx: &mut TestA
     assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
     let problem = problems(cx, window);
     assert!(problem.contains("the project has more items"), "{problem}");
+}
+
+#[gpui_kit::test]
+fn a_card_missed_while_its_project_loaded_is_said_and_comes_with_a_retry(cx: &mut TestAppContext) {
+    // `b` moves from the second page to the first between the two answers.
+    let mut first = plan(&[("a", "todo")]);
+    first["data"]["node"]["items"]["totalCount"] = json!(3);
+    first["data"]["node"]["items"]["pageInfo"] =
+        json!({"hasNextPage": true, "endCursor": "next-page"});
+    let mut second = plan(&[("c", "done")]);
+    second["data"]["node"]["items"]["totalCount"] = json!(3);
+    let folder = tempfile::tempdir().unwrap();
+    let files = Files {
+        projects: Some(ProjectsFile::new(folder.path().join("projects.json"))),
+        ..Files::default()
+    };
+    let server = stand_in(vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-1"})),
+        (200, "", projects()),
+        (200, "", first),
+        (200, "", second),
+        (200, "", before()),
+    ]);
+    let window = open_with(cx, &server, files);
+    sign_in(cx, window);
+    click(cx, window, "project-P1");
+    click(cx, window, "open-projects");
+    assert_eq!(board(cx, window), ["Todo: a", "Done: c"]);
+    assert_eq!(
+        problems(cx, window),
+        "Plan changed while it loaded, so some cards may be missing."
+    );
+    // The next launch shows this version first, so it has to say so too.
+    let kept = std::fs::read_to_string(folder.path().join("projects.json")).unwrap();
+    let kept: Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept["loaded"][0]["may_miss_items"], true);
+
+    click(cx, window, "try-again");
+    assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
+    assert!(!shows(cx, window, "problems"));
 }
 
 #[gpui_kit::test]

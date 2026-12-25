@@ -47,7 +47,8 @@ pub enum Source {
 pub struct Progress {
     /// Projects still on their way.
     pub loading: usize,
-    /// Projects that did not load, and why, in words for the user.
+    /// Projects that did not load, or maybe not whole, and why, in words for the
+    /// user.
     pub failed: Vec<SharedString>,
     /// Items GitHub withheld from this sign-in.
     pub hidden_items: usize,

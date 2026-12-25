@@ -12,6 +12,7 @@ query LoadProject($id: ID!, $after: String) {
         }
       }
       items(first: 100, after: $after) {
+        totalCount
         pageInfo { hasNextPage endCursor }
         nodes {
           id
