@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
-use graphql_client::{GraphQLQuery, Response};
-use serde::{Serialize, de::DeserializeOwned};
+use graphql_client::{GraphQLQuery, PathFragment};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ureq::{Agent, http};
 
 use crate::Token;
@@ -30,10 +31,35 @@ pub enum Error {
     Network(#[from] ureq::Error),
 }
 
-/// What a query returned, plus anything GitHub left out of it.
+/// What a query returned, plus why GitHub left anything out of it.
 pub(crate) struct Answer<T> {
     pub data: T,
-    pub warnings: Vec<String>,
+    pub errors: Vec<QueryError>,
+}
+
+#[derive(Deserialize)]
+struct Response<T> {
+    data: Option<T>,
+    errors: Option<Vec<QueryError>>,
+}
+
+/// An error inside an answer. `graphql_client` has a type for these too, but it
+/// drops the `type` that GitHub adds.
+#[derive(Deserialize)]
+pub(crate) struct QueryError {
+    pub message: String,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    /// Where in the answer the part that is missing would be.
+    pub path: Option<Vec<PathFragment>>,
+    extensions: Option<HashMap<String, serde_json::Value>>,
+}
+
+/// What the errors say, without repeats in a row.
+pub(crate) fn messages(errors: impl IntoIterator<Item = QueryError>) -> Vec<String> {
+    let mut messages: Vec<_> = errors.into_iter().map(|error| error.message).collect();
+    messages.dedup();
+    messages
 }
 
 /// The GitHub endpoints and the OAuth App that Kitban signs in as.
@@ -106,17 +132,15 @@ impl GitHub {
         if errors.iter().any(is_rate_limit) {
             return Err(Error::RateLimited);
         }
-        let mut warnings: Vec<_> = errors.into_iter().map(|error| error.message).collect();
-        warnings.dedup();
         match body.data {
             // One organization blocking the app must not hide everything else.
-            Some(data) => Ok(Answer { data, warnings }),
-            None => Err(Error::Refused(warnings.join("; "))),
+            Some(data) => Ok(Answer { data, errors }),
+            None => Err(Error::Refused(messages(errors).join("; "))),
         }
     }
 }
 
-fn is_rate_limit(error: &graphql_client::Error) -> bool {
+fn is_rate_limit(error: &QueryError) -> bool {
     error
         .extensions
         .as_ref()

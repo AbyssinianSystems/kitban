@@ -405,10 +405,95 @@ fn a_page_github_could_not_finish_fails_the_load() {
 }
 
 #[test]
+fn an_error_that_nulls_part_of_a_project_fails_the_load() {
+    let draft = json!({
+        "id": "i1",
+        "status": {"__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": "s2"},
+        "fieldValues": {"nodes": []},
+        "content": {"__typename": "DraftIssue", "title": "Idea", "assignees": {"nodes": []}},
+    });
+    let whole = page(None, vec![draft]);
+    let item = "/data/node/items/nodes/0";
+    let failed = "Something went wrong while executing your query.";
+    // What is null, and the type and path GitHub gives for it, if any.
+    let cases = [
+        (vec![format!("{item}/status")], None, json!(null)),
+        (vec![format!("{item}/fieldValues/nodes")], None, json!(null)),
+        (vec!["/data/node/field".into()], None, json!(null)),
+        (vec![format!("{item}/content")], None, json!(null)),
+        // The path alone does not make it on purpose.
+        (
+            vec![format!("{item}/content")],
+            Some("RESOURCE_LIMITS_EXCEEDED"),
+            json!(["node", "items", "nodes", 0, "content"]),
+        ),
+        // Nor does the type alone, for what is not an item's content.
+        (
+            vec![format!("{item}/status")],
+            Some("FORBIDDEN"),
+            json!(["node", "items", "nodes", 0, "status"]),
+        ),
+        (
+            vec!["/data/node/field".into()],
+            Some("FORBIDDEN"),
+            json!(["node", "field"]),
+        ),
+        // The content is withheld, but the status is a failure.
+        (
+            vec![format!("{item}/content"), format!("{item}/status")],
+            None,
+            json!(["node", "items", "nodes", 0, "status"]),
+        ),
+    ];
+    for (nulls, kind, path) in cases {
+        let mut partial = whole.clone();
+        for null in &nulls {
+            *partial.pointer_mut(null).unwrap() = Value::Null;
+        }
+        let mut error = json!({"message": failed});
+        if let Some(kind) = kind {
+            error["type"] = json!(kind);
+        }
+        if !path.is_null() {
+            error["path"] = path;
+        }
+        let mut errors = vec![error];
+        if nulls.len() > 1 {
+            errors.push(json!({
+                "type": "FORBIDDEN",
+                "path": ["node", "items", "nodes", 0, "content"],
+                "message": "Resource not accessible",
+            }));
+        }
+        partial["errors"] = json!(errors);
+        let server = stand_in(vec![(200, "", partial)]);
+        let result = server
+            .github
+            .load_project(&token(), &ProjectId("P1".into()));
+        assert!(
+            matches!(&result, Err(Error::Refused(message)) if message == failed),
+            "{nulls:?} {kind:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
 fn items_github_withholds_are_hidden_even_when_it_says_why() {
-    let mut withheld = page(None, vec![hidden_item("i1"), hidden_item("i2")]);
-    withheld["errors"] =
-        json!([{"message": "Resource protected by organization SAML enforcement."}]);
+    // One item without its content, and one left out whole.
+    let mut withheld = page(None, vec![hidden_item("i1"), Value::Null]);
+    withheld["errors"] = json!([
+        {
+            "type": "FORBIDDEN",
+            "path": ["node", "items", "nodes", 0, "content"],
+            "extensions": {"saml_failure": true},
+            "message": "Resource protected by organization SAML enforcement.",
+        },
+        {
+            "type": "NOT_FOUND",
+            "path": ["node", "items", "nodes", 1],
+            "message": "Could not resolve to a node.",
+        },
+    ]);
     // A gap GitHub gives no reason for is counted too, not dropped.
     let gap = page(None, vec![Value::Null, hidden_item("i1")]);
     let server = stand_in(vec![(200, "", withheld), (200, "", gap)]);
