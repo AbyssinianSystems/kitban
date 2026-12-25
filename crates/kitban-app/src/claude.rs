@@ -73,6 +73,53 @@ pub struct Sent {
     pub session: Option<String>,
 }
 
+/// Why a card is not known to have reached Claude.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotSent {
+    /// In words for the user.
+    pub why: String,
+    /// Whether a run may have started all the same: the request left, and no
+    /// answer says what became of it. The endpoint starts a run for every call
+    /// it takes, so sending again could start a second one.
+    pub may_have_run: bool,
+}
+
+impl NotSent {
+    /// Claude, or the way there, turned the card down before any run started.
+    pub(crate) fn refused(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            may_have_run: false,
+        }
+    }
+
+    fn unanswered(what: impl fmt::Display) -> Self {
+        Self {
+            why: format!(
+                "{what}, so a run may have started all the same. Look at the routine's \
+                 runs on claude.ai/code before you send this card again."
+            ),
+            may_have_run: true,
+        }
+    }
+}
+
+/// Whether the request cannot have reached Claude.
+fn never_left(error: &ureq::Error) -> bool {
+    use ureq::{Error, Timeout};
+    match error {
+        Error::HostNotFound
+        | Error::ConnectionFailed
+        | Error::BadUri(_)
+        | Error::Http(_)
+        | Error::InvalidProxyUrl
+        | Error::Tls(_)
+        | Error::Timeout(Timeout::Resolve | Timeout::Connect) => true,
+        Error::Io(error) => error.kind() == std::io::ErrorKind::ConnectionRefused,
+        _ => false,
+    }
+}
+
 /// What every window shows about sending cards.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Handoffs {
@@ -149,14 +196,20 @@ impl Claude {
 
     /// Starts a run of the routine with `text`. Never tries twice: the endpoint
     /// starts a run for every call it takes.
-    pub fn send(&self, routine: &Routine, text: &str) -> Result<Sent, String> {
+    pub fn send(&self, routine: &Routine, text: &str) -> Result<Sent, NotSent> {
         let mut response = self
             .agent
             .post(&routine.url)
             .header("Authorization", format!("Bearer {}", routine.token))
             .header("anthropic-version", API_VERSION)
             .send_json(json!({ "text": text }))
-            .map_err(|error| format!("Could not reach Claude: {error}"))?;
+            .map_err(|error| {
+                if never_left(&error) {
+                    NotSent::refused(format!("Could not reach Claude: {error}"))
+                } else {
+                    NotSent::unanswered(format_args!("Claude did not answer ({error})"))
+                }
+            })?;
         let status = response.status().as_u16();
         let answer = response
             .body_mut()
@@ -171,7 +224,13 @@ impl Claude {
                 .filter(|url| url.starts_with("https://claude.ai/"));
             return Ok(Sent { session });
         }
-        Err(match status {
+        // Claude may have started the run before it failed.
+        if status >= 500 {
+            return Err(NotSent::unanswered(format_args!(
+                "Claude answered with status {status}"
+            )));
+        }
+        Err(NotSent::refused(match status {
             400 => {
                 let refusal: Refusal = serde_json::from_str(&answer).unwrap_or_default();
                 match refusal.error.message.trim() {
@@ -186,7 +245,7 @@ impl Claude {
             404 => "Claude has no routine at this trigger URL. Paste it again in Settings.".into(),
             429 => "The routine has started too often this hour. Try again later.".into(),
             status => format!("Claude answered with status {status}."),
-        })
+        }))
     }
 }
 
@@ -367,15 +426,60 @@ mod tests {
             (403, json!({}), "may not start routines"),
             (404, json!({}), "no routine at this trigger URL"),
             (429, json!({}), "too often this hour"),
-            (503, json!({}), "status 503"),
             (302, json!({}), "status 302"),
         ] {
             let server = stand_in(vec![(status, "Location: http://example.com/\r\n", answer)]);
             let (claude, routine) = routine_at(&server);
-            let why = claude.send(&routine, "Title").unwrap_err();
-            assert!(why.contains(says), "{status}: {why}");
+            let not_sent = claude.send(&routine, "Title").unwrap_err();
+            assert!(not_sent.why.contains(says), "{status}: {not_sent:?}");
+            assert!(!not_sent.may_have_run, "{status}");
             assert_eq!(server.count(), 1, "{status}");
         }
+    }
+
+    #[test]
+    fn a_failure_at_claude_may_have_started_a_run() {
+        for status in [500, 503] {
+            let server = stand_in(vec![(status, "", json!({}))]);
+            let (claude, routine) = routine_at(&server);
+            let not_sent = claude.send(&routine, "Title").unwrap_err();
+            assert!(not_sent.may_have_run, "{status}");
+            assert!(not_sent.why.contains(&format!("status {status}")));
+            assert!(not_sent.why.contains("a run may have started"));
+            assert_eq!(server.count(), 1, "{status}");
+        }
+    }
+
+    #[test]
+    fn an_answer_that_never_comes_may_have_started_a_run() {
+        // Takes the request, then hangs up without a word.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/routines/", listener.local_addr().unwrap());
+        let taken = std::thread::spawn(move || {
+            use std::io::Read as _;
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = vec![];
+            let mut part = [0; 1024];
+            while !request.ends_with(b"}") {
+                let read = stream.read(&mut part).unwrap();
+                assert!(read > 0, "the request ended early");
+                request.extend_from_slice(&part[..read]);
+            }
+            request
+        });
+        let claude = Claude::at(base.clone());
+        let routine = claude
+            .routine(&format!("{base}trig_1/fire"), "token")
+            .unwrap();
+        let not_sent = claude.send(&routine, "Title").unwrap_err();
+        assert!(not_sent.may_have_run, "{not_sent:?}");
+        assert!(not_sent.why.starts_with("Claude did not answer"));
+        assert!(not_sent.why.contains("claude.ai/code"));
+        assert!(
+            String::from_utf8(taken.join().unwrap())
+                .unwrap()
+                .contains("Title")
+        );
     }
 
     #[test]
@@ -384,7 +488,11 @@ mod tests {
         let server = stand_in(vec![]);
         let (claude, routine) = routine_at(&server);
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let why = claude.send(&routine, "Title").unwrap_err();
-        assert!(why.starts_with("Could not reach Claude"), "{why}");
+        let not_sent = claude.send(&routine, "Title").unwrap_err();
+        assert!(
+            not_sent.why.starts_with("Could not reach Claude"),
+            "{not_sent:?}"
+        );
+        assert!(!not_sent.may_have_run, "nothing took the request");
     }
 }

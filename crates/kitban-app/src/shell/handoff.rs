@@ -11,7 +11,7 @@ use gpui_kit::{
 use kitban_core::ItemId;
 
 use super::{Shell, ShellEvent, Source};
-use crate::claude::{Handoffs, Pasted};
+use crate::claude::{Handoffs, NotSent, Pasted};
 use crate::controls::{main_button, other_button, panel, warning_box};
 use crate::theme;
 
@@ -32,6 +32,9 @@ enum Stage {
     Sending,
     /// Nothing went, for this reason in words for the user.
     Failed(SharedString),
+    /// Whether the card went is not known, and the user was told so. Sending
+    /// again may start a second run.
+    Unanswered(SharedString),
 }
 
 /// The fields for a routine's trigger.
@@ -110,7 +113,7 @@ impl Shell {
     pub(crate) fn finish_draft(
         &mut self,
         item: &ItemId,
-        sent: Result<(), String>,
+        sent: Result<(), NotSent>,
         cx: &mut Context<Self>,
     ) {
         let Some(draft) = self.draft_at(item, &Stage::Sending) else {
@@ -118,7 +121,10 @@ impl Shell {
         };
         match sent {
             Ok(()) => self.claude.draft = None,
-            Err(why) => draft.stage = Stage::Failed(why.into()),
+            Err(not_sent) if not_sent.may_have_run => {
+                draft.stage = Stage::Unanswered(not_sent.why.into());
+            }
+            Err(not_sent) => draft.stage = Stage::Failed(not_sent.why.into()),
         }
         cx.notify();
     }
@@ -300,7 +306,7 @@ impl Shell {
                 .child(text)
         });
         let problem = match &draft.stage {
-            Stage::Failed(why) => Some(
+            Stage::Failed(why) | Stage::Unanswered(why) => Some(
                 warning_box()
                     .id("claude-problem")
                     .role(Role::Alert)
@@ -313,11 +319,14 @@ impl Shell {
         };
         let sending = draft.stage == Stage::Sending;
         let send = draft.text.is_some().then(|| {
-            let label = match draft.stage {
-                Stage::Failed(_) => "Try again",
-                _ => "Send",
+            // Its own button after an answer that never came, so that the press
+            // that may start a second run is not the one for a plain retry.
+            let (id, label) = match draft.stage {
+                Stage::Failed(_) => ("claude-send", "Try again"),
+                Stage::Unanswered(_) => ("claude-send-again", "Send a second time"),
+                _ => ("claude-send", "Send"),
             };
-            main_button("claude-send")
+            main_button(id)
                 .h(px(36.))
                 .label(label)
                 .loading(sending)

@@ -2207,14 +2207,38 @@ fn a_card_claude_does_not_take_says_why_and_is_not_marked(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn a_failed_send_can_be_tried_again_from_the_same_card(cx: &mut TestAppContext) {
+fn a_send_without_an_answer_warns_before_it_is_sent_a_second_time(cx: &mut TestAppContext) {
     let run = json!({"type": "routine_fire"});
     let (server, _session, window) =
         open_plan_with_claude(cx, vec![card_text(), (503, "", json!({})), (200, "", run)]);
     set_up_routine(cx, window, &format!("{}/routines/trig_1/fire", server.url));
     click(cx, window, "send-a");
     click(cx, window, "claude-send");
-    assert!(label(cx, window, "claude-problem").contains("status 503"));
+    let why = label(cx, window, "claude-problem");
+    assert!(why.contains("a run may have started"), "{why}");
+    assert!(why.contains("claude.ai/code"), "{why}");
+    assert!(!shows(cx, window, "claude-send"), "no plain retry");
+    assert!(!shows(cx, window, "sent-a"), "not known to have gone");
+    assert_eq!(server.count(), 6);
+
+    click(cx, window, "claude-send-again");
+    assert!(!shows(cx, window, "claude-draft"));
+    assert!(shows(cx, window, "sent-a"));
+    assert_eq!(sent(&server, 5), sent(&server, 6));
+}
+
+#[gpui_kit::test]
+fn a_refused_send_can_be_tried_again_from_the_same_card(cx: &mut TestAppContext) {
+    let run = json!({"type": "routine_fire"});
+    let (server, _session, window) =
+        open_plan_with_claude(cx, vec![card_text(), (429, "", json!({})), (200, "", run)]);
+    set_up_routine(cx, window, &format!("{}/routines/trig_1/fire", server.url));
+    click(cx, window, "send-a");
+    click(cx, window, "claude-send");
+    let why = label(cx, window, "claude-problem");
+    assert!(why.contains("too often this hour"), "{why}");
+    assert!(!why.contains("may have started"), "{why}");
+    assert!(!shows(cx, window, "claude-send-again"));
     click(cx, window, "claude-send");
     assert!(!shows(cx, window, "claude-draft"));
     assert!(shows(cx, window, "sent-a"));

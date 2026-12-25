@@ -8,7 +8,7 @@ use kitban_core::ItemId;
 use kitban_github::Error;
 
 use super::{Session, sign_in_again};
-use crate::claude::{self, Claude, Handoffs, Pasted, Routine};
+use crate::claude::{self, Claude, Handoffs, NotSent, Pasted, Routine};
 use crate::shell::Shell;
 
 /// Where the routine's trigger is kept in the system's credential store: its
@@ -156,7 +156,7 @@ impl Session {
         cx: &mut Context<Self>,
     ) {
         let Some(routine) = self.handoff.routine.clone() else {
-            let sent = Err("Set up a routine in Settings first.".to_string());
+            let sent = Err(NotSent::refused("Set up a routine in Settings first."));
             return shell.update(cx, |shell, cx| shell.finish_draft(&item, sent, cx));
         };
         let claude = self.handoff.claude.clone();
