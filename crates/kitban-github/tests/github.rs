@@ -382,19 +382,26 @@ fn hidden_item(id: &str) -> Value {
 fn a_page_github_could_not_finish_fails_the_load() {
     let mut partial = page(None, vec![Value::Null, hidden_item("i2"), Value::Null]);
     partial["errors"] = json!([{"message": "Something went wrong while executing your query."}]);
+    // The whole list of items left out, not only some of them.
+    let mut no_list = page(None, vec![]);
+    no_list["data"]["node"]["items"]["nodes"] = Value::Null;
+    no_list["errors"] = partial["errors"].clone();
     let server = stand_in(vec![
         (200, "", page(Some("next-page"), vec![hidden_item("i1")])),
         (200, "", partial),
+        (200, "", no_list),
     ]);
 
-    let error = server
-        .github
-        .load_project(&token(), &ProjectId("P1".into()))
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        Error::Refused(message) if message == "Something went wrong while executing your query."
-    ));
+    for _ in 0..2 {
+        let error = server
+            .github
+            .load_project(&token(), &ProjectId("P1".into()))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Refused(message) if message == "Something went wrong while executing your query."
+        ));
+    }
 }
 
 #[test]

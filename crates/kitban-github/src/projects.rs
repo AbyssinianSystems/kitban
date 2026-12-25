@@ -144,6 +144,10 @@ impl GitHub {
                     })
                     .collect();
             }
+            if page.items.nodes.is_none() && !warnings.is_empty() {
+                // The whole list left out next to an error is no empty project.
+                return Err(Error::Refused(warnings.join("; ")));
+            }
             for node in page.items.nodes.into_iter().flatten() {
                 match node.map(item) {
                     Some(Some(item)) => project.items.push(item),
