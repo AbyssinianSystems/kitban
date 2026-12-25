@@ -21,6 +21,9 @@ pub enum SaveError {
     /// Someone signed out on this computer after the sign-in that is saving
     /// started, in this copy of Kitban or another.
     SignedOut,
+    /// The count of sign-outs that the sign-in started with is gone or cannot
+    /// be read, so whether someone signed out since is unknown.
+    CountLost(io::Error),
     Io(io::Error),
 }
 
@@ -74,10 +77,31 @@ impl ProjectsFile {
     /// when it starts, and may save while it stays the same. A missing or
     /// unreadable count is none.
     pub fn sign_outs(&self) -> u64 {
-        fs::read_to_string(self.sign_outs_path())
-            .ok()
-            .and_then(|count| count.trim().parse().ok())
-            .unwrap_or(0)
+        self.read_sign_outs().unwrap_or(0)
+    }
+
+    /// The count as it is in the file, or why there is none to read.
+    fn read_sign_outs(&self) -> io::Result<u64> {
+        let path = self.sign_outs_path();
+        fs::read_to_string(&path)
+            .and_then(|count| {
+                let not_a_count = |_| io::Error::new(io::ErrorKind::InvalidData, "not a count");
+                count.trim().parse().map_err(not_a_count)
+            })
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+    }
+
+    /// Whether a sign-in that started when the computer had seen `sign_outs`
+    /// sign-outs is still the current one. A count that went missing is not a
+    /// sign-out, and is told apart from one. Never returns [`SaveError::Io`].
+    pub fn still_signed_in(&self, sign_outs: u64) -> Result<(), SaveError> {
+        match self.read_sign_outs() {
+            Ok(now) if now == sign_outs => Ok(()),
+            Ok(_) => Err(SaveError::SignedOut),
+            // No count is how a computer with no sign-out yet looks.
+            Err(_) if sign_outs == 0 => Ok(()),
+            Err(error) => Err(SaveError::CountLost(error)),
+        }
     }
 
     /// The count is in a file of its own, which holds nothing of the projects
@@ -92,9 +116,7 @@ impl ProjectsFile {
         let content = serde_json::to_vec(projects).map_err(io::Error::from)?;
         // A sign-out takes the lock too, so it comes before this or after it.
         let _lock = lock(&self.path, self.lock_wait)?;
-        if self.sign_outs() != sign_outs {
-            return Err(SaveError::SignedOut);
-        }
+        self.still_signed_in(sign_outs)?;
         replace_locked(&self.path, |draft| write_to_disk(draft, &content))?;
         Ok(())
     }
@@ -206,6 +228,46 @@ mod tests {
         // Each sign-out counts, so a copy two sign-outs behind is behind too.
         file.sign_out().recorded.unwrap();
         assert_eq!(file.sign_outs(), before + 2);
+    }
+
+    #[test]
+    fn a_count_that_went_missing_is_not_taken_for_a_sign_out() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("projects.json");
+        let count = folder.path().join("projects.sign-outs");
+        let file = ProjectsFile::new(&path);
+        file.sign_out().recorded.unwrap();
+        let before = file.sign_outs();
+        assert_eq!(before, 1);
+        file.save(&OpenProjects::default(), before).unwrap();
+        fs::remove_file(&path).unwrap();
+
+        // Nobody signed out, but whether anyone did can no longer be told.
+        fs::remove_file(&count).unwrap();
+        let saved = file.save(&OpenProjects::default(), before);
+        let Err(SaveError::CountLost(problem)) = saved else {
+            panic!("{saved:?}");
+        };
+        assert!(
+            problem.to_string().contains("projects.sign-outs"),
+            "{problem}"
+        );
+        assert!(!path.exists() && !draft_of(&path).exists());
+
+        fs::write(&count, "one").unwrap();
+        let saved = file.save(&OpenProjects::default(), before);
+        assert!(matches!(saved, Err(SaveError::CountLost(_))), "{saved:?}");
+        assert!(!path.exists());
+
+        // A count that reads again, and differs, is a sign-out.
+        fs::write(&count, "2").unwrap();
+        let saved = file.save(&OpenProjects::default(), before);
+        assert!(matches!(saved, Err(SaveError::SignedOut)), "{saved:?}");
+
+        // A sign-in that started with no count saves while there is none.
+        fs::remove_file(&count).unwrap();
+        file.save(&OpenProjects::default(), 0).unwrap();
+        assert!(path.exists());
     }
 
     #[test]
