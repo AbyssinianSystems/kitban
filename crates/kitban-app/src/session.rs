@@ -510,13 +510,14 @@ impl Session {
         let removing = self.removals > 0;
         if let Err(error) = file.set_removing_sign_in(removing) {
             eprintln!("The next launch may be wrong about whether you signed out: {error}");
-            self.unnoted_removal = removing.then(|| {
-                format!(
-                    "Your system has not removed your stored sign-in yet. Keep Kitban open until \
-                     this message goes away, or it may be signed in when it next opens: {error}"
-                )
-                .into()
-            });
+            // Anything at the note's path tells the next launch as well.
+            if removing && !file.removing_sign_in() {
+                let problem = format!(
+                    "Your system has not removed your stored sign-in yet. If you close Kitban \
+                     before it has, it may be signed in when it next opens: {error}"
+                );
+                self.unnoted_removal = Some(problem.into());
+            }
         }
     }
 

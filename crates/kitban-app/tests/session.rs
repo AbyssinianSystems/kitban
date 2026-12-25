@@ -2844,11 +2844,12 @@ fn a_sign_out_that_kitban_closed_on_is_told_and_finished_at_the_next_launch(
     assert!(!shows(cx, window, "sign-in-problem"), "all is done");
 }
 
+const UNNOTED: &str = "Your system has not removed your stored sign-in yet.";
+
 #[gpui_kit::test]
 fn a_sign_out_the_next_launch_cannot_learn_of_says_so_until_the_store_answers(
     cx: &mut TestAppContext,
 ) {
-    const UNNOTED: &str = "Your system has not removed your stored sign-in yet.";
     let folder = tempfile::tempdir().unwrap();
     let files = with_projects(folder.path());
     let server = stand_in([one_sign_in("token-1"), one_sign_in("token-2")].concat());
@@ -2856,42 +2857,67 @@ fn a_sign_out_the_next_launch_cannot_learn_of_says_so_until_the_store_answers(
     let (session, window) = launch_with(cx, &server, &files, &keyring);
     sign_in(cx, window);
 
-    // Folders in the way of the note and of the count of sign-outs.
-    let note = folder.path().join("kitban/projects.removing-sign-in");
-    let count = folder.path().join("kitban/projects.sign-outs");
-    std::fs::create_dir_all(note.join("in-the-way")).unwrap();
-    std::fs::create_dir_all(count.join("in-the-way")).unwrap();
+    // A file where the folder belongs keeps the note from being written.
+    let kitban = folder.path().join("kitban");
+    let block = || {
+        if kitban.exists() {
+            std::fs::remove_dir_all(&kitban).unwrap();
+        }
+        std::fs::write(&kitban, "").unwrap();
+    };
+    block();
     keyring.0.slow.set(true);
     click(cx, window, "sign-out");
     let problem = label(cx, window, "sign-in-problem");
-    assert!(problem.contains(UNNOTED), "{problem}");
-    assert!(problem.contains("projects.removing-sign-in: "), "{problem}");
+    let (others, unnoted) = problem.split_once(UNNOTED).expect(&problem);
     assert!(
-        problem.starts_with("Another open copy of Kitban may keep your projects"),
+        others.contains("Another open copy of Kitban may keep your projects"),
         "beside the other problems: {problem}"
     );
+    assert!(unnoted.contains("projects.removing-sign-in: "), "{problem}");
     let second = another_window(cx, &session);
     assert_eq!(label(cx, second, "sign-in-problem"), problem);
 
     wait(cx, 5);
     assert_eq!(keyring.kept(), None);
-    let problem = label(cx, window, "sign-in-problem");
-    assert!(!problem.contains(UNNOTED), "{problem}");
-    assert!(problem.starts_with("Another open copy"), "{problem}");
+    assert_eq!(label(cx, window, "sign-in-problem"), others.trim_end());
 
-    // A refusal is an answer too, and says what it means itself.
-    std::fs::remove_dir_all(&count).unwrap();
+    // It goes with a refusal too, and when the file can be written again.
+    std::fs::remove_file(&kitban).unwrap();
     keyring.0.slow.set(false);
     sign_in(cx, window);
+    block();
     keyring.0.slow.set(true);
     keyring.0.refuses.set(true);
     click(cx, window, "sign-out");
-    let problem = label(cx, window, "sign-in-problem");
-    assert!(problem.starts_with(UNNOTED), "{problem}");
+    assert!(label(cx, window, "sign-in-problem").contains(UNNOTED));
+    std::fs::remove_file(&kitban).unwrap();
     wait(cx, 5);
     let problem = label(cx, window, "sign-in-problem");
     assert!(!problem.contains(UNNOTED), "{problem}");
     assert!(problem.contains("The keyring is locked."), "{problem}");
+}
+
+#[gpui_kit::test]
+fn a_sign_out_the_next_launch_learns_of_anyway_does_not_warn(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let files = with_projects(folder.path());
+    let server = stand_in(one_sign_in("token-1"));
+    let keyring = Keyring::default();
+    let (session, window) = launch_with(cx, &server, &files, &keyring);
+    sign_in(cx, window);
+    // Not a file that can be written, but the next launch only looks for it.
+    std::fs::create_dir_all(folder.path().join("kitban/projects.removing-sign-in")).unwrap();
+    keyring.0.slow.set(true);
+    click(cx, window, "sign-out");
+    assert!(shows(cx, window, "sign-in"));
+    assert!(!shows(cx, window, "sign-in-problem"));
+    quit(cx, session, window);
+
+    let (_session, window) = launch_with(cx, &server, &files, &keyring);
+    let problem = label(cx, window, "sign-in-problem");
+    assert!(problem.starts_with("Kitban closed before"), "{problem}");
+    assert!(!problem.contains(UNNOTED), "{problem}");
 }
 
 #[gpui_kit::test]
