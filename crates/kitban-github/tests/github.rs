@@ -374,6 +374,55 @@ fn a_project_loads_across_pages_with_dates_and_hidden_items() {
     );
 }
 
+fn hidden_item(id: &str) -> Value {
+    json!({"id": id, "status": null, "fieldValues": {"nodes": []}, "content": null})
+}
+
+#[test]
+fn a_page_github_could_not_finish_fails_the_load() {
+    let mut partial = page(None, vec![Value::Null, hidden_item("i2"), Value::Null]);
+    partial["errors"] = json!([{"message": "Something went wrong while executing your query."}]);
+    // The whole list of items left out, not only some of them.
+    let mut no_list = page(None, vec![]);
+    no_list["data"]["node"]["items"]["nodes"] = Value::Null;
+    no_list["errors"] = partial["errors"].clone();
+    let server = stand_in(vec![
+        (200, "", page(Some("next-page"), vec![hidden_item("i1")])),
+        (200, "", partial),
+        (200, "", no_list),
+    ]);
+
+    for _ in 0..2 {
+        let error = server
+            .github
+            .load_project(&token(), &ProjectId("P1".into()))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Refused(message) if message == "Something went wrong while executing your query."
+        ));
+    }
+}
+
+#[test]
+fn items_github_withholds_are_hidden_even_when_it_says_why() {
+    let mut withheld = page(None, vec![hidden_item("i1"), hidden_item("i2")]);
+    withheld["errors"] =
+        json!([{"message": "Resource protected by organization SAML enforcement."}]);
+    // A gap GitHub gives no reason for is counted too, not dropped.
+    let gap = page(None, vec![Value::Null, hidden_item("i1")]);
+    let server = stand_in(vec![(200, "", withheld), (200, "", gap)]);
+
+    for _ in 0..2 {
+        let loaded = server
+            .github
+            .load_project(&token(), &ProjectId("P1".into()))
+            .unwrap();
+        assert_eq!(loaded.hidden_items, 2);
+        assert!(loaded.project.items.is_empty());
+    }
+}
+
 fn content(kind: &str, state: &str) -> Value {
     json!({
         "__typename": kind,
