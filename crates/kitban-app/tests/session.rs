@@ -2404,3 +2404,28 @@ fn a_routine_is_saved_or_removed_only_once_the_store_has_answered(cx: &mut TestA
     );
     assert!(!shows(cx, window, "claude-store-problem"));
 }
+
+#[gpui_kit::test]
+fn a_refusal_that_arrives_after_the_dialog_was_closed_is_still_told(cx: &mut TestAppContext) {
+    let (server, _session, window) =
+        open_plan_with_claude(cx, vec![card_text(), (401, "", json!({}))]);
+    set_up_routine(cx, window, &format!("{}/routines/trig_1/fire", server.url));
+    click(cx, window, "send-a");
+    // Both presses before anything runs, so the answer is still on its way.
+    for id in ["claude-send", "claude-cancel"] {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+    }
+    cx.run_until_parked();
+
+    assert!(!shows(cx, window, "claude-draft"));
+    assert!(!shows(cx, window, "sent-a"));
+    let why = label(cx, window, "claude-unsent");
+    assert!(why.contains("was not sent to Claude"), "{why}");
+    assert!(why.contains("did not accept the token"), "{why}");
+    click(cx, window, "claude-unsent-dismiss");
+    assert!(!shows(cx, window, "claude-unsent"));
+}

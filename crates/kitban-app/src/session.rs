@@ -968,8 +968,8 @@ impl Session {
             ShellEvent::ConnectClaude(pasted) => this.connect_claude(pasted, &shell, cx),
             ShellEvent::DisconnectClaude => this.disconnect_claude(cx),
             ShellEvent::ReadCard(item) => this.read_card(item.clone(), &shell, cx),
-            ShellEvent::SendCard(item, text) => {
-                this.send_card(item.clone(), text.clone(), &shell, cx);
+            ShellEvent::SendCard(item, text, send) => {
+                this.send_card(item.clone(), text.clone(), *send, &shell, cx);
             }
         })
         .detach();
