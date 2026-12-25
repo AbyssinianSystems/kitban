@@ -1,22 +1,18 @@
 //! Sends cards to Claude for every window, and keeps the routine they go to.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity};
+use gpui_kit::{Context, Entity, Task};
 use kitban_core::ItemId;
 use kitban_github::Error;
 
 use super::{Session, sign_in_again};
 use crate::claude::{self, Claude, Handoffs, NotSent, Pasted, Routine};
+use crate::routine_store::{CREDENTIAL, RoutineStore, SystemStore};
 use crate::shell::Shell;
 
-/// Where the routine's trigger is kept in the system's credential store: its
-/// URL as the name and its token as the secret. Apart from the sign-in, so
-/// that signing out of GitHub leaves it alone.
-const CREDENTIAL: &str = "https://github.com/AbyssinianSystems/kitban#claude";
-
-#[derive(Default)]
 pub(super) struct Handoff {
     claude: Claude,
     /// The routine cards go to, if the user set one up.
@@ -24,15 +20,50 @@ pub(super) struct Handoff {
     /// Whether the user set up or removed a routine since Kitban opened, which
     /// the one kept from before must not undo.
     changed: bool,
+    /// Where the routine is kept for the next launch.
+    store: Rc<dyn RoutineStore>,
+    /// The newest save or removal the store was asked for. It waits for the
+    /// one before, so that two never reach the store at once or out of order.
+    storing: Option<Task<()>>,
+    /// How many of them the store has yet to answer.
+    unanswered: usize,
+    /// Why the store does not have what the user last asked for.
+    store_problem: Option<String>,
     /// The cards sent since Kitban opened, each with the page of its run where
     /// Claude named one. Not kept for the next launch.
     sent: HashMap<ItemId, Option<String>>,
+}
+
+impl Default for Handoff {
+    fn default() -> Self {
+        Self {
+            claude: Claude::default(),
+            routine: None,
+            changed: false,
+            store: Rc::new(SystemStore),
+            storing: None,
+            unanswered: 0,
+            store_problem: None,
+            sent: HashMap::new(),
+        }
+    }
+}
+
+/// What the user asked the store for.
+enum Change {
+    Keep(Routine),
+    Remove,
 }
 
 impl Session {
     /// Calls routines somewhere else, which tests use for a stand-in.
     pub fn use_claude(&mut self, claude: Claude) {
         self.handoff.claude = claude;
+    }
+
+    /// Keeps the routine somewhere else, which tests use for a stand-in.
+    pub fn use_routine_store(&mut self, store: Rc<dyn RoutineStore>) {
+        self.handoff.store = store;
     }
 
     /// What every window shows about sending cards.
@@ -43,6 +74,8 @@ impl Session {
                 .routine
                 .as_ref()
                 .map(|routine| routine.id().into()),
+            storing: self.handoff.unanswered > 0,
+            store_problem: self.handoff.store_problem.clone(),
             sent: self.handoff.sent.clone(),
         }
     }
@@ -82,7 +115,7 @@ impl Session {
     }
 
     /// Takes the trigger the user pasted in `shell`, or says there what is
-    /// wrong with it.
+    /// wrong with it. Cards go to it once the store has answered.
     pub(super) fn connect_claude(
         &mut self,
         pasted: &Pasted,
@@ -91,12 +124,7 @@ impl Session {
     ) {
         let problem = match self.handoff.claude.routine(&pasted.url, &pasted.token) {
             Ok(routine) => {
-                // Without a credential store the routine lasts until Kitban closes.
-                cx.write_credentials(CREDENTIAL, routine.url(), routine.token().as_bytes())
-                    .detach_and_log_err(cx);
-                self.handoff.routine = Some(routine);
-                self.handoff.changed = true;
-                self.show_handoffs(cx);
+                self.store_in_turn(Change::Keep(routine), cx);
                 None
             }
             Err(problem) => Some(problem.into()),
@@ -104,10 +132,73 @@ impl Session {
         shell.update(cx, |shell, cx| shell.set_claude_problem(problem, cx));
     }
 
+    /// Forgets the routine, once the store has.
     pub(super) fn disconnect_claude(&mut self, cx: &mut Context<Self>) {
-        cx.delete_credentials(CREDENTIAL).detach_and_log_err(cx);
-        self.handoff.routine = None;
+        self.store_in_turn(Change::Remove, cx);
+    }
+
+    /// Asks the store for `change` after everything it was asked before, and
+    /// shows the outcome only once it has answered.
+    fn store_in_turn(&mut self, change: Change, cx: &mut Context<Self>) {
         self.handoff.changed = true;
+        self.handoff.unanswered += 1;
+        self.show_handoffs(cx);
+        let before = self.handoff.storing.take();
+        self.handoff.storing = Some(cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let asked = this.update(cx, |this, cx| {
+                let store = this.handoff.store.clone();
+                match &change {
+                    Change::Keep(routine) => {
+                        store.write(routine.url(), routine.token().as_bytes(), cx)
+                    }
+                    Change::Remove => store.delete(cx),
+                }
+            });
+            let Ok(asked) = asked else {
+                return;
+            };
+            let answer = asked.await;
+            this.update(cx, |this, cx| this.finish_storing(change, answer, cx))
+                .ok();
+        }));
+    }
+
+    fn finish_storing(
+        &mut self,
+        change: Change,
+        answer: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.handoff.unanswered -= 1;
+        self.handoff.store_problem = match (change, answer) {
+            (Change::Keep(routine), answer) => {
+                // Without a credential store the routine still works for now.
+                self.handoff.routine = Some(routine);
+                answer.err().map(|why| {
+                    format!(
+                        "This routine was not saved in your system's credential store, so it                          lasts only until Kitban closes: {why}"
+                    )
+                })
+            }
+            (Change::Remove, Ok(())) => {
+                self.handoff.routine = None;
+                None
+            }
+            // What is still stored comes back at the next launch, so it is
+            // not shown as gone.
+            (Change::Remove, Err(why)) => Some(if self.handoff.routine.is_some() {
+                format!(
+                    "The routine was not removed from your system's credential store, so                      cards still go to it: {why}"
+                )
+            } else {
+                format!(
+                    "The routine was not removed from your system's credential store, so it                      may be back when Kitban opens again: {why}"
+                )
+            }),
+        };
         self.show_handoffs(cx);
     }
 
@@ -178,5 +269,108 @@ impl Session {
                 .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    use gpui_kit::{App, TestAppContext};
+    use kitban_github::GitHub;
+
+    use super::*;
+    use crate::session::Files;
+
+    /// A store that takes a second for everything, and notes when each call
+    /// reaches it and when it is done.
+    #[derive(Default)]
+    struct Slow(Rc<RefCell<Vec<String>>>);
+
+    impl Slow {
+        fn take(&self, what: String, cx: &mut App) -> Task<Result<(), String>> {
+            let calls = self.0.clone();
+            calls.borrow_mut().push(format!("{what} starts"));
+            let second = cx.background_executor().timer(Duration::from_secs(1));
+            cx.spawn(async move |_| {
+                second.await;
+                calls.borrow_mut().push(format!("{what} ends"));
+                Ok(())
+            })
+        }
+    }
+
+    impl RoutineStore for Slow {
+        fn write(&self, url: &str, _token: &[u8], cx: &mut App) -> Task<Result<(), String>> {
+            let id = url.trim_end_matches("/fire").rsplit('/').next().unwrap();
+            self.take(format!("write {id}"), cx)
+        }
+
+        fn delete(&self, cx: &mut App) -> Task<Result<(), String>> {
+            self.take("delete".into(), cx)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_save_and_a_removal_reach_the_store_one_after_the_other(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        // Nothing listens there, and nothing here calls it.
+        let github = GitHub::with_urls("client-1", "http://127.0.0.1:9", "http://127.0.0.1:9");
+        let today = jiff::civil::date(2027, 3, 10);
+        let session = cx.new(|cx| Session::new(github, Files::default(), today, cx));
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        session.update(cx, |this, cx| {
+            this.use_routine_store(Rc::new(Slow(calls.clone())));
+            let routine = |id: &str| {
+                let url = format!("https://api.anthropic.com/v1/claude_code/routines/{id}/fire");
+                Change::Keep(Claude::default().routine(&url, "sk-ant-oat01-a").unwrap())
+            };
+            this.store_in_turn(routine("trig_1"), cx);
+            this.store_in_turn(Change::Remove, cx);
+            this.store_in_turn(routine("trig_2"), cx);
+            this.store_in_turn(Change::Remove, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*calls.borrow(), ["write trig_1 starts"]);
+        session.read_with(cx, |this, _| {
+            assert!(this.handoffs().storing);
+            assert_eq!(this.handoffs().routine, None, "not shown before it is kept");
+        });
+
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(
+            *calls.borrow(),
+            ["write trig_1 starts", "write trig_1 ends", "delete starts"]
+        );
+        session.read_with(cx, |this, _| {
+            assert_eq!(this.handoffs().routine.as_deref(), Some("trig_1"));
+        });
+
+        for _ in 0..3 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            *calls.borrow(),
+            [
+                "write trig_1 starts",
+                "write trig_1 ends",
+                "delete starts",
+                "delete ends",
+                "write trig_2 starts",
+                "write trig_2 ends",
+                "delete starts",
+                "delete ends",
+            ]
+        );
+        session.read_with(cx, |this, _| {
+            assert_eq!(
+                this.handoffs(),
+                Handoffs::default(),
+                "the removal came last"
+            );
+        });
     }
 }

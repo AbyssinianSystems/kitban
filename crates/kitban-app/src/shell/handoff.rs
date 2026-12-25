@@ -161,6 +161,9 @@ impl Shell {
         let Some(fields) = &self.claude.fields else {
             return;
         };
+        if self.claude.handoffs.storing {
+            return;
+        }
         let pasted = Pasted {
             url: fields.url.read(cx).value().to_string(),
             token: fields.token.read(cx).value().to_string(),
@@ -201,8 +204,18 @@ impl Shell {
     ) -> AnyElement {
         let fields = self.claude_fields(window, cx);
         let (url, token) = (fields.url.clone(), fields.token.clone());
+        let storing = self.claude.handoffs.storing;
+        let store_problem = self.claude.handoffs.store_problem.clone().map(|problem| {
+            let problem = SharedString::from(problem);
+            warning_box()
+                .id("claude-store-problem")
+                .role(Role::Alert)
+                .aria_label(problem.clone())
+                .test_support()
+                .child(div().flex_1().min_w_0().child(problem))
+        });
         if let Some(routine) = &self.claude.handoffs.routine {
-            return panel()
+            let connected = panel()
                 .id("claude-connected")
                 .test_support()
                 .flex_row()
@@ -228,10 +241,18 @@ impl Shell {
                     other_button("claude-remove")
                         .h(px(36.))
                         .label("Remove")
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(ShellEvent::DisconnectClaude);
+                        .loading(storing)
+                        .disabled(storing)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.claude.handoffs.storing {
+                                cx.emit(ShellEvent::DisconnectClaude);
+                            }
                         })),
-                )
+                );
+            return v_flex()
+                .gap_3()
+                .child(connected)
+                .children(store_problem)
                 .into_any_element();
         }
         let field = |id: &'static str, name: &'static str, input: Input| {
@@ -265,11 +286,14 @@ impl Shell {
                 Input::new(&token).mask_toggle(),
             ))
             .children(problem)
+            .children(store_problem)
             .child(
                 h_flex().child(
                     main_button("claude-connect")
                         .h(px(36.))
                         .label("Save")
+                        .loading(storing)
+                        .disabled(storing)
                         .on_click(cx.listener(|this, _, _, cx| this.connect_claude(cx))),
                 ),
             )

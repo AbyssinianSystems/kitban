@@ -3,18 +3,22 @@
 #[path = "../../kitban-github/tests/stand_in/mod.rs"]
 mod stand_in;
 
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, ScrollDelta, SharedString, TestAppContext, Window, WindowHandle,
-    point, px, size,
+    App, AppContext as _, Entity, ScrollDelta, SharedString, Task, TestAppContext, Window,
+    WindowHandle, point, px, size,
 };
 use jiff::civil::date;
 use kitban_app::instance::{self, Launch};
-use kitban_app::{Claude, Files, OpenProjects, ProjectsFile, Session, SessionWindow, SettingsFile};
+use kitban_app::{
+    Claude, Files, OpenProjects, ProjectsFile, RoutineStore, Session, SessionWindow, SettingsFile,
+};
 use serde_json::{Value, json};
 use stand_in::{StandIn, stand_in};
 
@@ -2269,4 +2273,134 @@ fn the_sample_cards_do_not_offer_to_go_to_claude(cx: &mut TestAppContext) {
     click(cx, window, "show-settings");
     scroll_to_end(cx, window, "settings");
     assert!(shows(cx, window, "claude-connected"));
+}
+
+/// A stand-in for the system's credential store, which can refuse what it is
+/// asked and can take five seconds to answer.
+#[derive(Clone, Default)]
+struct Keyring(Rc<KeyringState>);
+
+#[derive(Default)]
+struct KeyringState {
+    /// The trigger URL it keeps.
+    kept: RefCell<Option<String>>,
+    refuses: Cell<bool>,
+    slow: Cell<bool>,
+}
+
+impl Keyring {
+    /// Keeps a routine's trigger for `session` from now on.
+    fn serve(cx: &mut TestAppContext, session: &Entity<Session>) -> Self {
+        let keyring = Self::default();
+        let store = Rc::new(keyring.clone());
+        session.update(cx, |session, _| session.use_routine_store(store));
+        keyring
+    }
+
+    fn kept(&self) -> Option<String> {
+        self.0.kept.borrow().clone()
+    }
+
+    fn answer(&self, keep: Option<String>, cx: &mut App) -> Task<Result<(), String>> {
+        let state = self.0.clone();
+        let wait = state
+            .slow
+            .get()
+            .then(|| cx.background_executor().timer(Duration::from_secs(5)));
+        cx.spawn(async move |_| {
+            if let Some(wait) = wait {
+                wait.await;
+            }
+            if state.refuses.get() {
+                return Err("The keyring is locked.".to_string());
+            }
+            *state.kept.borrow_mut() = keep;
+            Ok(())
+        })
+    }
+}
+
+impl RoutineStore for Keyring {
+    fn write(&self, url: &str, _token: &[u8], cx: &mut App) -> Task<Result<(), String>> {
+        self.answer(Some(url.to_string()), cx)
+    }
+
+    fn delete(&self, cx: &mut App) -> Task<Result<(), String>> {
+        self.answer(None, cx)
+    }
+}
+
+#[gpui_kit::test]
+fn a_routine_the_store_does_not_delete_is_not_shown_as_removed(cx: &mut TestAppContext) {
+    let (server, session, window) = open_plan_with_claude(cx, vec![]);
+    let keyring = Keyring::serve(cx, &session);
+    let url = format!("{}/routines/trig_1/fire", server.url);
+    set_up_routine(cx, window, &url);
+    assert_eq!(keyring.kept(), Some(url.clone()));
+    click(cx, window, "show-settings");
+    assert!(!shows(cx, window, "claude-store-problem"));
+
+    keyring.0.refuses.set(true);
+    click(cx, window, "claude-remove");
+    assert!(shows(cx, window, "claude-connected"), "still set up");
+    let why = label(cx, window, "claude-store-problem");
+    assert!(why.contains("was not removed"), "{why}");
+    assert!(why.contains("The keyring is locked."), "{why}");
+    assert_eq!(keyring.kept(), Some(url));
+    let second = another_window(cx, &session);
+    assert!(shows(cx, second, "send-a"), "cards still go to it");
+
+    // The same button removes it once the store lets it.
+    keyring.0.refuses.set(false);
+    click(cx, window, "claude-remove");
+    assert!(shows(cx, window, "claude-url"));
+    assert!(!shows(cx, window, "claude-store-problem"));
+    assert_eq!(keyring.kept(), None);
+    assert!(!shows(cx, second, "send-a"));
+}
+
+#[gpui_kit::test]
+fn a_routine_the_store_does_not_keep_says_how_long_it_lasts(cx: &mut TestAppContext) {
+    let (server, session, window) = open_plan_with_claude(cx, vec![]);
+    let keyring = Keyring::serve(cx, &session);
+    keyring.0.refuses.set(true);
+    set_up_routine(cx, window, &format!("{}/routines/trig_1/fire", server.url));
+    assert_eq!(keyring.kept(), None);
+    assert!(shows(cx, window, "send-a"), "it works until Kitban closes");
+
+    click(cx, window, "show-settings");
+    assert!(shows(cx, window, "claude-connected"));
+    let why = label(cx, window, "claude-store-problem");
+    assert!(why.contains("lasts only until Kitban closes"), "{why}");
+    assert!(why.contains("The keyring is locked."), "{why}");
+}
+
+#[gpui_kit::test]
+fn a_routine_is_saved_or_removed_only_once_the_store_has_answered(cx: &mut TestAppContext) {
+    let (server, session, window) = open_plan_with_claude(cx, vec![]);
+    let keyring = Keyring::serve(cx, &session);
+    keyring.0.slow.set(true);
+    set_up_routine(cx, window, &format!("{}/routines/trig_1/fire", server.url));
+    assert!(!shows(cx, window, "send-a"), "not saved yet");
+    click(cx, window, "show-settings");
+    assert!(shows(cx, window, "claude-url"));
+    // A second press while the store is busy asks for nothing more.
+    click(cx, window, "claude-connect");
+    wait(cx, 5);
+    assert!(shows(cx, window, "claude-connected"));
+    assert!(keyring.kept().is_some());
+
+    click(cx, window, "claude-remove");
+    click(cx, window, "claude-remove");
+    assert!(shows(cx, window, "claude-connected"), "not removed yet");
+    assert!(keyring.kept().is_some());
+    wait(cx, 5);
+    assert!(shows(cx, window, "claude-url"));
+    assert_eq!(keyring.kept(), None);
+    wait(cx, 5);
+    assert!(
+        shows(cx, window, "claude-url"),
+        "the second press did nothing"
+    );
+    assert!(!shows(cx, window, "claude-store-problem"));
 }
