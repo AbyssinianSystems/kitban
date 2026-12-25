@@ -7,6 +7,7 @@
 set -euo pipefail
 
 archive=$1 version=$2 folder=$3
+root=$(cd "$(dirname "$0")/.." && pwd)
 
 fail() {
   echo "::error::$1"
@@ -16,24 +17,26 @@ fail() {
 name=$(basename "$archive")
 name=${name%.zip}
 name=${name%.tar.gz}
-app="$folder/$name"
-ls -l "$app"
+# Everything below uses names inside the archive: on Windows FOLDER has
+# backslashes, which a pattern takes as escapes.
+cd "$folder/$name"
+ls -l
 
 if [[ $name == *windows* ]]; then
-  [[ -s $app/kitban.exe ]] || fail "The archive has no kitban.exe."
+  [[ -s kitban.exe ]] || fail "The archive has no kitban.exe."
 else
-  [[ -s $app/kitban && -x $app/kitban ]] || fail "The archive has no kitban that can be run."
+  [[ -s kitban && -x kitban ]] || fail "The archive has no kitban that can be run."
 fi
 for file in LICENSE README.md; do
-  [[ -s $app/$file ]] || fail "The archive has no $file."
+  [[ -s $file ]] || fail "The archive has no $file."
 done
-compgen -G "$app/licenses/*LICENSE*" >/dev/null || fail "The archive has no font licenses."
+compgen -G "licenses/*LICENSE*" >/dev/null || fail "The archive has no font licenses."
 
 # mac-early.yml builds a release branch before it has its version.
 if [[ $version != early ]]; then
-  grep -q "^version = \"$version\"" "$(dirname "$0")/../Cargo.toml" || fail "Cargo.toml is not at $version."
+  grep -q "^version = \"$version\"" "$root/Cargo.toml" || fail "Cargo.toml is not at $version."
 fi
 
-if [[ $name == *linux* ]] && ldd "$app/kitban" | grep "not found"; then
+if [[ $name == *linux* ]] && ldd ./kitban | grep "not found"; then
   fail "The app needs a library this runner does not have."
 fi
