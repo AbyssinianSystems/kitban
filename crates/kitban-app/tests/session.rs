@@ -1658,6 +1658,19 @@ fn a_refresh_github_only_half_answers_keeps_the_cards_and_says_so(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn a_refresh_that_loses_the_next_page_keeps_the_cards_and_says_so(cx: &mut TestAppContext) {
+    let mut lost = plan(&[("a", "done")]);
+    lost["data"]["node"]["items"]["pageInfo"]["hasNextPage"] = json!(true);
+    let (server, window) = open_plan(cx, MAY_MOVE, vec![(200, "", lost)]);
+
+    click(cx, window, "refresh");
+    assert_eq!(server.count(), 5);
+    assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
+    let problem = problems(cx, window);
+    assert!(problem.contains("the project has more items"), "{problem}");
+}
+
+#[gpui_kit::test]
 fn a_column_another_copy_placed_shows_there_once_a_project_has_it(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("settings.json");

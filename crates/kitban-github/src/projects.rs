@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use graphql_client::{GraphQLQuery, PathFragment};
 use jiff::{Timestamp, civil::Date};
 use kitban_core::{Item, ItemId, ItemKind, Project, ProjectId, Status, StatusId};
@@ -115,7 +117,7 @@ impl GitHub {
             items: vec![],
         };
         let mut status_field = None;
-        let mut hidden_items = 0;
+        let mut nodes = vec![];
         let mut after = None;
         loop {
             let variables = load_project::Variables {
@@ -151,15 +153,34 @@ impl GitHub {
                     })
                     .collect();
             }
-            for node in page.items.nodes.into_iter().flatten() {
-                match node.and_then(item) {
-                    Some(item) => project.items.push(item),
-                    None => hidden_items += 1,
-                }
+            nodes.extend(page.items.nodes.into_iter().flatten());
+            let info = page.items.page_info;
+            if !info.has_next_page {
+                break;
             }
-            match page.items.page_info {
-                info if info.has_next_page && info.end_cursor.is_some() => after = info.end_cursor,
-                _ => break,
+            if info.end_cursor.is_none() {
+                return Err(Error::Unexpected(
+                    "the project has more items, but not where they start".into(),
+                ));
+            }
+            after = info.end_cursor;
+        }
+
+        // An item that moves down while the pages load is on two of them. The
+        // later page is the newer answer.
+        let mut seen = HashSet::new();
+        nodes.reverse();
+        nodes.retain(|node| {
+            node.as_ref()
+                .is_none_or(|node| seen.insert(node.id.clone()))
+        });
+        nodes.reverse();
+
+        let mut hidden_items = 0;
+        for node in nodes {
+            match node.and_then(item) {
+                Some(item) => project.items.push(item),
+                None => hidden_items += 1,
             }
         }
         Ok(LoadedProject {
