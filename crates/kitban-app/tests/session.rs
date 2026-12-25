@@ -12,7 +12,8 @@ use gpui_kit::{
     AppContext as _, Entity, SharedString, TestAppContext, Window, WindowHandle, point, px, size,
 };
 use jiff::civil::date;
-use kitban_app::{Files, OpenProjects, ProjectsFile, Session, SettingsFile};
+use kitban_app::instance::{self, Launch};
+use kitban_app::{Files, OpenProjects, ProjectsFile, Session, SessionWindow, SettingsFile};
 use serde_json::{Value, json};
 use stand_in::{StandIn, stand_in};
 
@@ -79,7 +80,7 @@ fn open_with(cx: &mut TestAppContext, server: &StandIn, files: Files) -> WindowH
     let github = server.github.clone();
     let window = cx.open_window(size(px(1280.), px(720.)), |window, cx| {
         let session = cx.new(|cx| Session::new(github, files, date(2027, 3, 10), cx));
-        Root::new(session, window, cx)
+        Root::new(cx.new(|cx| SessionWindow::new(session, cx)), window, cx)
     });
     cx.run_until_parked();
     window
@@ -973,7 +974,7 @@ fn projects_come_back_after_a_restart_even_offline(cx: &mut TestAppContext) {
             session.resume(token, cx);
             session
         });
-        Root::new(session, window, cx)
+        Root::new(cx.new(|cx| SessionWindow::new(session, cx)), window, cx)
     });
     cx.run_until_parked();
     assert!(shows(cx, window, "card-draft"));
@@ -1091,7 +1092,7 @@ fn a_second_open_copy_keeps_no_projects_after_a_sign_out_in_the_first(cx: &mut T
             session.resume(token, cx);
             session
         });
-        Root::new(session, window, cx)
+        Root::new(cx.new(|cx| SessionWindow::new(session, cx)), window, cx)
     });
     cx.run_until_parked();
     assert!(shows(cx, second, "card-draft"));
@@ -1164,7 +1165,7 @@ fn more_access_in_a_second_copy_keeps_no_projects_after_a_sign_out(cx: &mut Test
             session.resume(token, cx);
             session
         });
-        Root::new(session, window, cx)
+        Root::new(cx.new(|cx| SessionWindow::new(session, cx)), window, cx)
     });
     cx.run_until_parked();
     assert!(shows(cx, second, "card-draft"));
@@ -1617,7 +1618,7 @@ fn resume_expired(
             session
         });
         opened = Some(session.clone());
-        Root::new(session, window, cx)
+        Root::new(cx.new(|cx| SessionWindow::new(session, cx)), window, cx)
     });
     (window, opened.unwrap(), folder)
 }
@@ -1831,4 +1832,229 @@ fn a_sign_in_that_ends_before_the_look_at_an_issue_is_noticed(cx: &mut TestAppCo
     assert!(shows(cx, window, "sign-in"));
     wait(cx, 60);
     assert_eq!(server.count(), 7);
+}
+
+/// Opens the first window of a Kitban, with the session every window shares.
+fn open_shared(
+    cx: &mut TestAppContext,
+    server: &StandIn,
+    files: Files,
+) -> (Entity<Session>, WindowHandle<Root>) {
+    cx.update(gpui_kit::init);
+    let github = server.github.clone();
+    let session = cx.update(|cx| cx.new(|cx| Session::new(github, files, date(2027, 3, 10), cx)));
+    let window = another_window(cx, &session);
+    (session, window)
+}
+
+/// Opens one more window, as a second launch of Kitban does.
+fn another_window(cx: &mut TestAppContext, session: &Entity<Session>) -> WindowHandle<Root> {
+    let before = cx.windows();
+    let session = session.clone();
+    cx.update(|cx| SessionWindow::open(session, cx).detach());
+    cx.run_until_parked();
+    newest_window(cx, &before)
+}
+
+fn newest_window(
+    cx: &mut TestAppContext,
+    before: &[gpui_kit::AnyWindowHandle],
+) -> WindowHandle<Root> {
+    let windows = cx.windows();
+    let new: Vec<_> = windows.iter().filter(|new| !before.contains(new)).collect();
+    assert_eq!(new.len(), 1, "one window opened");
+    new[0].downcast().unwrap()
+}
+
+/// Starts Kitban once more, as another process would. It ends when the
+/// running one has opened its window.
+fn launch_again(cx: &mut TestAppContext, folder: &Path) -> Launch {
+    // The running Kitban hears of it on a thread of its own, which the test
+    // scheduler would otherwise take for a mistake.
+    cx.executor().allow_parking();
+    let folder = folder.to_owned();
+    let launch = std::thread::spawn(move || instance::launch(&folder, Duration::from_secs(20)));
+    while !launch.is_finished() {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cx.run_until_parked();
+    launch.join().unwrap()
+}
+
+fn close(cx: &mut TestAppContext, window: WindowHandle<Root>) {
+    cx.update_window(window.into(), |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_second_launch_opens_a_window_on_the_same_sign_in(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kitban/projects.json");
+    let files = Files {
+        projects: Some(ProjectsFile::new(&path)),
+        ..Files::default()
+    };
+    let server = stand_in(vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-1"})),
+        (200, "", projects()),
+        (200, "", project()),
+        // A refresh, asked for in one window.
+        (200, "", project()),
+    ]);
+    let Launch::First(running) = instance::launch(&folder.path().join("kitban"), Duration::ZERO)
+    else {
+        panic!("no Kitban runs in a new folder");
+    };
+    let (session, first) = open_shared(cx, &server, files);
+    cx.update(|cx| SessionWindow::open_for_launches(running.launches(), session.clone(), cx));
+    sign_in(cx, first);
+    click(cx, first, "project-P1");
+    click(cx, first, "open-projects");
+    assert!(shows(cx, first, "card-draft"));
+    assert_eq!(server.count(), 4);
+
+    // The second launch ends there. Its window is one of the first Kitban.
+    let before = cx.windows();
+    let again = launch_again(cx, &folder.path().join("kitban"));
+    assert!(matches!(again, Launch::Handed));
+    let second = newest_window(cx, &before);
+    assert!(shows(cx, second, "card-draft"));
+    assert_eq!(server.count(), 4, "the new window asks GitHub for nothing");
+
+    // Each window has its own screen.
+    click(cx, second, "show-timeline");
+    assert!(!shows(cx, second, "column-No status"));
+    assert!(shows(cx, first, "column-No status"));
+
+    click(cx, second, "refresh");
+    assert_eq!(server.count(), 5, "one load serves both windows");
+    assert!(shows(cx, first, "card-draft"));
+
+    // A window that closes takes nothing from the other.
+    let third = another_window(cx, &session);
+    close(cx, second);
+    assert!(shows(cx, third, "card-draft"));
+
+    click(cx, third, "choose");
+    assert!(shows(cx, first, "sign-out"), "both choose projects");
+    click(cx, third, "sign-out");
+    assert!(shows(cx, first, "sign-in"));
+    assert!(shows(cx, third, "sign-in"));
+    assert!(!path.exists());
+    assert!(!shows(cx, first, "sign-in-problem"));
+}
+
+#[gpui_kit::test]
+fn a_card_moved_in_one_window_moves_in_the_others(cx: &mut TestAppContext) {
+    let server = stand_in(vec![
+        (200, "", code()),
+        (
+            200,
+            "",
+            json!({"access_token": "token-1", "scope": MAY_MOVE}),
+        ),
+        (200, "", projects()),
+        (200, "", before()),
+        moved(),
+        refused(),
+        (200, "", before()),
+    ]);
+    let (session, first) = open_shared(cx, &server, Files::default());
+    let second = another_window(cx, &session);
+    sign_in(cx, second);
+    assert!(shows(cx, first, "project-P1"), "signed in there too");
+    click(cx, first, "project-P1");
+    click(cx, second, "open-projects");
+    assert_eq!(board(cx, first), ["Todo: a b", "Done: c"]);
+    assert_eq!(board(cx, second), ["Todo: a b", "Done: c"]);
+    assert_eq!(server.count(), 4);
+
+    // Shown in the other window at once, before GitHub has answered.
+    drag(cx, first, "card-a", "card-c", 0.8);
+    assert_eq!(board(cx, second), ["Todo: b", "Done: c a"]);
+    cx.run_until_parked();
+    assert_eq!(server.count(), 5, "the move is sent once");
+    assert_eq!(board(cx, first), ["Todo: b", "Done: c a"]);
+    assert_eq!(board(cx, second), ["Todo: b", "Done: c a"]);
+
+    // A move GitHub refuses goes back in both, and both say why.
+    drag(cx, second, "card-b", "card-c", 0.2);
+    cx.run_until_parked();
+    assert_eq!(board(cx, first), ["Todo: a b", "Done: c"]);
+    assert_eq!(board(cx, second), ["Todo: a b", "Done: c"]);
+    assert!(problems(cx, first).contains("went back"));
+    assert_eq!(problems(cx, first), problems(cx, second));
+}
+
+#[gpui_kit::test]
+fn settings_changed_in_one_window_show_in_the_others(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    let server = stand_in(vec![]);
+    let (session, first) = open_shared(cx, &server, with_settings(SettingsFile::new(&path)));
+    click(cx, first, "sample");
+    // Opened while the sample data is on screen.
+    let second = another_window(cx, &session);
+    let order = ["Todo", "In progress", "In review", "Done"];
+    assert_eq!(sample_columns(cx, second), order);
+
+    drag_column(cx, second, "column-header-Done", "column-Todo");
+    let order = ["Done", "Todo", "In progress", "In review"];
+    assert_eq!(sample_columns(cx, first), order);
+
+    click(cx, first, "show-settings");
+    click(cx, first, "Color");
+    assert!(shows(cx, second, "glyph/color/board.svg"));
+    send_in_review_to_in_progress(cx, first);
+    assert!(!shows(cx, second, "column-In review"));
+    assert!(
+        shows(cx, second, "column-In progress"),
+        "still on its board"
+    );
+
+    // Saved once for all of them, so the next drag builds on those.
+    drag_column(cx, second, "column-header-In progress", "column-Done");
+    let saved = json!({
+        "columns": {"in review": "In progress"},
+        "column_order": ["", "in progress", "done", "todo", "in review"],
+        "icons": "color",
+    });
+    assert_eq!(read_json(&path), saved);
+    assert!(!shows(cx, first, "problems"));
+    assert!(!shows(cx, second, "problems"));
+
+    // A card of the sample data moves in every window too.
+    click(cx, first, "show-board");
+    let column_of = |cx: &mut TestAppContext, window: WindowHandle<Root>| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            ["column-Todo", "column-Done"]
+                .into_iter()
+                .find(|column| window.within(*column).try_find("card-sign-in").is_some())
+        })
+        .unwrap()
+    };
+    assert_eq!(column_of(cx, second), Some("column-Todo"));
+    drag(cx, first, "card-sign-in", "column-Done", 0.9);
+    cx.run_until_parked();
+    assert_eq!(column_of(cx, first), Some("column-Done"));
+    assert_eq!(column_of(cx, second), Some("column-Done"));
+
+    // Leaving the sample data in one window leaves it in all.
+    click(cx, second, "choose");
+    assert!(shows(cx, first, "sign-in"));
+}
+
+#[gpui_kit::test]
+fn settings_reach_the_other_windows_without_a_file_to_keep_them(cx: &mut TestAppContext) {
+    let server = stand_in(vec![]);
+    let (session, first) = open_shared(cx, &server, Files::default());
+    let second = another_window(cx, &session);
+    click(cx, first, "sample");
+    drag_column(cx, first, "column-header-Done", "column-Todo");
+    let order = ["Done", "Todo", "In progress", "In review"];
+    assert_eq!(sample_columns(cx, second), order);
 }

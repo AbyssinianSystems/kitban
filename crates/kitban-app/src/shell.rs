@@ -8,7 +8,7 @@ use gpui_kit::{
     div, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use kitban_core::{ColumnOrder, Filter, Workspace};
+use kitban_core::{ColumnMap, ColumnOrder, Filter, Workspace};
 use kitban_github::Access;
 
 use crate::assets::sleeping_cat;
@@ -147,6 +147,28 @@ impl Shell {
         self.board.update(cx, |board, cx| {
             board.set_workspace(workspace, loading, cx);
         });
+        self.filters_stale = true;
+        cx.notify();
+    }
+
+    /// Shows the sample data again after a card moved in another window.
+    pub(crate) fn show_sample(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
+        self.board.update(cx, |board, cx| {
+            board.set_workspace(workspace, false, cx);
+        });
+        self.filters_stale = true;
+        cx.notify();
+    }
+
+    /// Takes over the columns as another window set them.
+    pub(crate) fn set_columns(
+        &mut self,
+        columns: ColumnMap,
+        order: ColumnOrder,
+        cx: &mut Context<Self>,
+    ) {
+        self.board
+            .update(cx, |board, cx| board.set_columns(columns, order, cx));
         self.filters_stale = true;
         cx.notify();
     }

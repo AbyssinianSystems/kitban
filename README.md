@@ -18,6 +18,8 @@ Kitban first asks GitHub to read your projects and organizations. The first time
 
 Kitban remembers the projects you opened and shows them as they last loaded while it fetches changes, or when you are offline. That copy, private items included, is an unencrypted file in your user folder (`%LOCALAPPDATA%\kitban` on Windows). Signing out deletes it.
 
+Kitban runs once for each user of a computer. Starting it again opens another window of the Kitban that is running, on the same sign-in, projects and settings. Each window keeps its own screen and filters, and Kitban ends when the last one closes.
+
 A card you move shows its new place at once. If GitHub refuses the change or there is no connection, the card goes back and Kitban says why. Changes made offline are not kept for later, and closing Kitban right after a move can lose it.
 
 ## Run
