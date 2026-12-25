@@ -689,6 +689,42 @@ fn settings_mended_after_a_failed_save_are_kept(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_pick_over_unreadable_settings_outlives_an_older_choice(cx: &mut TestAppContext) {
+    let solid = r#"{"columns": {}, "icons": "solid"}"#;
+    // Whether the file became unreadable while Kitban was open, or was at launch.
+    for at_launch in [r#"{"columns": {}, "icons": "cat"}"#, "{ oops"] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        std::fs::write(&path, at_launch).unwrap();
+        let files = with_settings(SettingsFile::new(&path));
+        let window = open_with(cx, &stand_in(vec![]), files);
+        click(cx, window, "sample");
+        click(cx, window, "show-settings");
+
+        // Another copy had saved Solid before the file became unreadable.
+        std::fs::write(&path, "{ oops").unwrap();
+        // A folder where a save writes its draft makes the save fail.
+        let draft = folder.path().join("settings.json.new");
+        std::fs::create_dir(&draft).unwrap();
+        click(cx, window, "Color");
+        assert!(problems(cx, window).starts_with("Your settings were not saved: "));
+        std::fs::remove_dir(&draft).unwrap();
+
+        std::fs::write(&path, solid).unwrap();
+        send_in_review_to_in_progress(cx, window);
+        let now = read_json(&path);
+        assert_eq!(now["icons"], "color", "{at_launch}");
+        assert_eq!(now["columns"]["in review"], "In progress");
+        assert!(!shows(cx, window, "problems"));
+
+        // What another copy picks from here on is newer.
+        std::fs::write(&path, solid).unwrap();
+        send_in_review_to_in_progress(cx, window);
+        assert_eq!(read_json(&path)["icons"], "solid", "{at_launch}");
+    }
+}
+
+#[gpui_kit::test]
 fn a_copy_from_a_failed_save_is_named_after_the_original_is_deleted(cx: &mut TestAppContext) {
     let broken = r#"{"columns": {"Backlog": "Todo"}"#;
     let folder = tempfile::tempdir().unwrap();
