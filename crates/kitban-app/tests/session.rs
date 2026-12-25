@@ -18,7 +18,7 @@ use jiff::civil::date;
 use kitban_app::instance::{self, Launch};
 use kitban_app::{
     Claude, Elsewhere, Files, OpenProjects, ProjectsFile, RoutineStore, Session, SessionWindow,
-    SettingsFile,
+    SettingsFile, SignInStore,
 };
 use serde_json::{Value, json};
 use stand_in::{StandIn, stand_in};
@@ -2484,10 +2484,12 @@ struct Keyring(Rc<KeyringState>);
 
 #[derive(Default)]
 struct KeyringState {
-    /// The trigger URL it keeps.
+    /// The trigger URL or the sign-in it keeps.
     kept: RefCell<Option<String>>,
     refuses: Cell<bool>,
     slow: Cell<bool>,
+    /// What it was asked, in the order the asks reached it.
+    asked: RefCell<Vec<&'static str>>,
 }
 
 impl Keyring {
@@ -2499,12 +2501,26 @@ impl Keyring {
         keyring
     }
 
+    /// Keeps the sign-in of `session` from now on.
+    fn serve_sign_in(cx: &mut TestAppContext, session: &Entity<Session>) -> Self {
+        let keyring = Self::default();
+        let store = Rc::new(keyring.clone());
+        session.update(cx, |session, _| session.use_sign_in_store(store));
+        keyring
+    }
+
     fn kept(&self) -> Option<String> {
         self.0.kept.borrow().clone()
     }
 
+    fn asked(&self) -> Vec<&'static str> {
+        self.0.asked.borrow().clone()
+    }
+
     fn answer(&self, keep: Option<String>, cx: &mut App) -> Task<Result<(), String>> {
         let state = self.0.clone();
+        let ask = if keep.is_some() { "write" } else { "delete" };
+        state.asked.borrow_mut().push(ask);
         let wait = state
             .slow
             .get()
@@ -2530,6 +2546,75 @@ impl RoutineStore for Keyring {
     fn delete(&self, cx: &mut App) -> Task<Result<(), String>> {
         self.answer(None, cx)
     }
+}
+
+impl SignInStore for Keyring {
+    fn write(&self, secret: &[u8], cx: &mut App) -> Task<Result<(), String>> {
+        self.answer(Some(String::from_utf8(secret.to_vec()).unwrap()), cx)
+    }
+
+    fn delete(&self, cx: &mut App) -> Task<Result<(), String>> {
+        self.answer(None, cx)
+    }
+}
+
+/// The answers GitHub gives to one sign-in, up to the list of projects.
+fn one_sign_in(token: &str) -> Vec<(u16, &'static str, Value)> {
+    vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": token})),
+        (200, "", projects()),
+    ]
+}
+
+#[gpui_kit::test]
+fn signing_out_says_when_the_stored_sign_in_stays(cx: &mut TestAppContext) {
+    let server = stand_in([one_sign_in("token-1"), one_sign_in("token-2")].concat());
+    let (session, window) = open_shared(cx, &server, Files::default());
+    let keyring = Keyring::serve_sign_in(cx, &session);
+    sign_in(cx, window);
+    assert!(keyring.kept().unwrap().contains("token-1"));
+
+    keyring.0.refuses.set(true);
+    click(cx, window, "sign-out");
+    let problem = label(cx, window, "sign-in-problem");
+    assert!(
+        problem.starts_with("Your sign-in could not be removed from your system's"),
+        "{problem}"
+    );
+    assert!(problem.contains("The keyring is locked."), "{problem}");
+    assert!(keyring.kept().unwrap().contains("token-1"));
+    let second = another_window(cx, &session);
+    assert_eq!(label(cx, second, "sign-in-problem"), problem);
+
+    // The next sign-in replaces what stayed, and its sign-out removes it.
+    keyring.0.refuses.set(false);
+    sign_in(cx, window);
+    assert!(keyring.kept().unwrap().contains("token-2"));
+    click(cx, window, "sign-out");
+    assert_eq!(keyring.kept(), None);
+    assert!(!shows(cx, window, "sign-in-problem"));
+}
+
+#[gpui_kit::test]
+fn a_sign_in_still_being_stored_at_sign_out_is_removed_after_it(cx: &mut TestAppContext) {
+    let server = stand_in(one_sign_in("token-1"));
+    let (session, window) = open_shared(cx, &server, Files::default());
+    let keyring = Keyring::serve_sign_in(cx, &session);
+    keyring.0.slow.set(true);
+    sign_in(cx, window);
+    click(cx, window, "sign-out");
+    assert!(shows(cx, window, "sign-in"));
+    assert_eq!(keyring.asked(), ["write"], "the removal waits its turn");
+    assert_eq!(keyring.kept(), None, "not stored yet");
+
+    wait(cx, 5);
+    assert_eq!(keyring.asked(), ["write", "delete"]);
+    assert!(keyring.kept().unwrap().contains("token-1"));
+
+    wait(cx, 5);
+    assert_eq!(keyring.kept(), None, "the removal came last");
+    assert!(!shows(cx, window, "sign-in-problem"));
 }
 
 #[gpui_kit::test]
