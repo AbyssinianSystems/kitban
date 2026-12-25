@@ -32,7 +32,7 @@ use crate::sample::sample_workspace;
 use crate::settings::{SettingChange, Settings, SettingsFile, UnsavedChanges};
 use crate::shared_token::SharedToken;
 use crate::shell::{Progress, Shell, ShellEvent, Source};
-use crate::sign_in_store::{CREDENTIAL, SignInStore, SystemStore};
+use crate::sign_in_store::{SignInStore, SystemStore};
 use crate::theme;
 use crate::title_bar::{lockup, title_bar};
 
@@ -290,14 +290,17 @@ impl Session {
                           was not used, and Kitban is asking your system to remove it.";
             return self.end_sign_in(Some(reason.into()), cx);
         }
-        let stored = cx.read_credentials(CREDENTIAL);
         self.task = cx.spawn(async move |this, cx| {
+            let stored = this.update(cx, |this, cx| this.sign_in_store.clone().read(cx));
+            let Ok(stored) = stored else {
+                return;
+            };
             // A missing or locked credential store means signing in again.
             let token = stored
                 .await
                 .ok()
                 .flatten()
-                .and_then(|(_, secret)| serde_json::from_slice(&secret).ok());
+                .and_then(|secret| serde_json::from_slice(&secret).ok());
             this.update(cx, |this, cx| match token {
                 Some(token) => this.resume(token, cx),
                 None => this.show(Stage::SignedOut(None), cx),
@@ -513,6 +516,10 @@ impl Session {
         if removal {
             // A refusal counts as answered too, because the user is told of it.
             self.removals -= 1;
+        }
+        if self.removals == 0 {
+            // After a sign-in was stored too: a note that could not be removed
+            // before would throw that sign-in away at the next launch.
             self.note_removals();
         }
         // The store's own words only, which never hold the sign-in.
