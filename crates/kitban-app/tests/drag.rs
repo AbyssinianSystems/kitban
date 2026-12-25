@@ -226,6 +226,33 @@ fn release(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
 }
 
 #[gpui_kit::test]
+fn a_column_that_cannot_take_the_card_says_why_while_it_is_dragged(cx: &mut TestAppContext) {
+    let (window, view) = open(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let from = window.find("card-outline").bounds().center();
+        let to = window.find("column-In review").bounds().center();
+        assert!(window.try_find("column-refusal-In review").is_none());
+
+        press(window, from, cx);
+        move_held(window, to, cx);
+        let why = window.find("column-refusal-In review");
+        assert_eq!(why.label(), Some("Website has no status for this column"));
+        for taking in ["Todo", "In progress", "Done"] {
+            let id = format!("column-refusal-{taking}");
+            assert!(window.try_find(id).is_none(), "{taking} takes the card");
+        }
+
+        release(window, to, cx);
+        assert!(window.try_find("column-refusal-In review").is_none());
+    })
+    .unwrap();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.workspace(), &sample_workspace(TODAY))
+    });
+}
+
+#[gpui_kit::test]
 fn a_header_shows_that_it_is_held_until_it_is_let_go(cx: &mut TestAppContext) {
     let (window, view) = open(cx);
     cx.update_window(window.into(), |_, window, cx| {
