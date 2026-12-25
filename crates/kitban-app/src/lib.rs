@@ -6,6 +6,7 @@ mod card_parts;
 mod claude;
 mod columns_view;
 mod controls;
+mod credential_removal;
 mod filter_bar;
 mod icons;
 pub mod instance;
