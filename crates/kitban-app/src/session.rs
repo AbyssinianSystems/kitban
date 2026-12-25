@@ -370,10 +370,13 @@ impl Session {
             let result = approve(&this, github, access, cx).await;
             this.update(cx, |this, cx| match result {
                 // More access for an account another copy signed out meanwhile.
-                Ok(_) if this.token.is_some() && this.sign_outs != this.sign_outs_now() => {
-                    this.signed_out_elsewhere(cx);
-                }
                 Ok(token) => {
+                    if this.token.is_some()
+                        && let Err(stopped) = this.still_signed_in()
+                    {
+                        this.signed_out_elsewhere(&stopped, cx);
+                        return;
+                    }
                     this.sign_outs = this.sign_outs_now();
                     this.store(&token, cx);
                     this.set_token(token, cx);
@@ -427,11 +430,27 @@ impl Session {
             .map_or(0, ProjectsFile::sign_outs)
     }
 
-    /// Follows a sign-out in another copy of Kitban. The stored sign-in is left
-    /// alone, because it may be a later one from that copy.
-    fn signed_out_elsewhere(&mut self, cx: &mut Context<Self>) {
+    /// Whether nobody signed out on this computer since this sign-in started.
+    fn still_signed_in(&self) -> Result<(), SaveError> {
+        match &self.files.projects {
+            Some(file) => file.still_signed_in(self.sign_outs),
+            None => Ok(()),
+        }
+    }
+
+    /// Follows a sign-out in another copy of Kitban, or the loss of the count
+    /// that would show one. The stored sign-in is left alone, because it may
+    /// be a later one from that copy.
+    fn signed_out_elsewhere(&mut self, stopped: &SaveError, cx: &mut Context<Self>) {
         self.chosen.clear();
-        let reason = "You signed out in another copy of Kitban, so this one is signed out too.";
+        let reason = match stopped {
+            SaveError::CountLost(error) => format!(
+                "Kitban could not check whether you signed out in another copy ({error}), \
+                 so this one is signed out to be safe."
+            ),
+            _ => "You signed out in another copy of Kitban, so this one is signed out too."
+                .to_string(),
+        };
         self.leave(Some(reason.into()), cx);
     }
 
@@ -823,7 +842,8 @@ impl Session {
     }
 
     /// Keeps the open projects for the next launch. Returns `false` if another
-    /// copy of Kitban signed out, which signs this one out instead.
+    /// copy of Kitban signed out, or the count that would show it is lost,
+    /// which signs this one out instead.
     fn keep_projects(&mut self, cx: &mut Context<Self>) -> bool {
         // What is ticked there counts once the user opens it.
         if matches!(self.stage, Stage::Choosing(_)) {
@@ -838,8 +858,8 @@ impl Session {
         };
         match file.save(&projects, self.sign_outs) {
             Ok(()) => {}
-            Err(SaveError::SignedOut) => {
-                self.signed_out_elsewhere(cx);
+            Err(stopped @ (SaveError::SignedOut | SaveError::CountLost(_))) => {
+                self.signed_out_elsewhere(&stopped, cx);
                 return false;
             }
             Err(SaveError::Io(error)) => self.report(format!(

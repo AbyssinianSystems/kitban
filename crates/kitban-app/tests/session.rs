@@ -1131,6 +1131,57 @@ fn a_second_open_copy_keeps_no_projects_after_a_sign_out_in_the_first(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn a_sign_out_count_that_went_missing_is_not_called_a_sign_out(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kitban/projects.json");
+    let files = Files {
+        projects: Some(ProjectsFile::new(&path)),
+        ..Files::default()
+    };
+    let server = stand_in(vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-1"})),
+        (200, "", projects()),
+        // After a sign-out, which leaves a count behind.
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-2"})),
+        (200, "", projects()),
+        (200, "", project()),
+    ]);
+    let window = open_with(cx, &server, files);
+    sign_in(cx, window);
+    click(cx, window, "sign-out");
+    let count = folder.path().join("kitban/projects.sign-outs");
+    assert!(count.exists());
+    sign_in(cx, window);
+    click(cx, window, "project-P1");
+    click(cx, window, "open-projects");
+    assert!(shows(cx, window, "card-draft"));
+    assert!(path.exists());
+
+    // Nobody signed out: the count is deleted, and so are the kept projects.
+    std::fs::remove_file(&count).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let asked = server.count();
+    click(cx, window, "refresh");
+    let problem = label(cx, window, "sign-in-problem");
+    assert!(
+        problem.starts_with("Kitban could not check whether you signed out in another copy ("),
+        "{problem}"
+    );
+    assert!(problem.contains("projects.sign-outs"), "{problem}");
+    assert!(
+        problem.ends_with("so this one is signed out to be safe."),
+        "{problem}"
+    );
+    // Whether someone signed out is unknown, so nothing is kept or loaded.
+    assert_eq!(server.count(), asked);
+    assert!(!path.exists());
+    assert!(!folder.path().join("kitban/projects.json.new").exists());
+    assert!(!shows(cx, window, "card-draft"));
+}
+
+#[gpui_kit::test]
 fn more_access_in_a_second_copy_keeps_no_projects_after_a_sign_out(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("kitban/projects.json");
@@ -1189,6 +1240,56 @@ fn more_access_in_a_second_copy_keeps_no_projects_after_a_sign_out(cx: &mut Test
         "You signed out in another copy of Kitban, so this one is signed out too."
     );
     assert!(!shows(cx, second, "card-draft"));
+    assert!(!path.exists());
+    assert!(!folder.path().join("kitban/projects.json.new").exists());
+}
+
+#[gpui_kit::test]
+fn more_access_after_the_sign_out_count_went_missing_is_not_called_a_sign_out(
+    cx: &mut TestAppContext,
+) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kitban/projects.json");
+    let files = Files {
+        projects: Some(ProjectsFile::new(&path)),
+        ..Files::default()
+    };
+    let server = stand_in(vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-1"})),
+        (200, "", projects()),
+        // After a sign-out, which leaves a count behind.
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-2"})),
+        (200, "", projects()),
+        (200, "", project()),
+        // It asks for more access, and GitHub gives it.
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-3"})),
+    ]);
+    let window = open_with(cx, &server, files);
+    sign_in(cx, window);
+    click(cx, window, "sign-out");
+    sign_in(cx, window);
+    click(cx, window, "project-P1");
+    click(cx, window, "open-projects");
+    assert!(shows(cx, window, "card-draft"));
+
+    // Nobody signed out: the count is deleted, and so are the kept projects.
+    std::fs::remove_file(folder.path().join("kitban/projects.sign-outs")).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    click(cx, window, "show-private");
+    assert!(shows(cx, window, "open-github"));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(server.count(), 9, "GitHub gave the access");
+    let problem = label(cx, window, "sign-in-problem");
+    assert!(
+        problem.starts_with("Kitban could not check whether you signed out in another copy ("),
+        "{problem}"
+    );
+    assert!(problem.contains("projects.sign-outs"), "{problem}");
+    assert!(!shows(cx, window, "card-draft"));
     assert!(!path.exists());
     assert!(!folder.path().join("kitban/projects.json.new").exists());
 }
