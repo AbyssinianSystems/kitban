@@ -90,6 +90,10 @@ struct Seat {
     sample: Option<Entity<Shell>>,
 }
 
+/// How often the clock is read for a new day. A single wait until midnight
+/// could run late, because timers need not count the time a computer sleeps.
+const DAY_CHECK: Duration = Duration::from_secs(60);
+
 /// What every window of Kitban shows, from sign-in to open projects: one
 /// account, its projects and the settings. Each window is a [`SessionWindow`].
 pub struct Session {
@@ -105,6 +109,10 @@ pub struct Session {
     /// What the user set since the last save that worked.
     unsaved_settings: UnsavedChanges,
     today: Date,
+    /// Says which day it is now.
+    clock: Rc<dyn Fn() -> Date>,
+    /// Reads `clock` every so often.
+    day_watch: Task<()>,
     token: Option<Token>,
     /// How many sign-outs this computer had seen when this sign-in started. One
     /// more means that another copy of Kitban signed out.
@@ -207,6 +215,8 @@ impl Session {
             settings_backups: vec![],
             unsaved_settings,
             today,
+            clock: Rc::new(move || today),
+            day_watch: Task::ready(()),
             token: None,
             sign_outs: 0,
             shared_token: None,
@@ -238,6 +248,32 @@ impl Session {
         session.restore_routine(cx);
         session.restore(cx);
         session
+    }
+
+    /// Keeps every window on the day `clock` says, so that today moves on while
+    /// Kitban stays open. Until this is called, it is the day given to `new`.
+    pub fn follow_clock(&mut self, clock: impl Fn() -> Date + 'static, cx: &mut Context<Self>) {
+        self.clock = Rc::new(clock);
+        self.read_clock(cx);
+        self.day_watch = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DAY_CHECK).await;
+                if this.update(cx, |this, cx| this.read_clock(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn read_clock(&mut self, cx: &mut Context<Self>) {
+        let today = (self.clock)();
+        if today == self.today {
+            return;
+        }
+        self.today = today;
+        for shell in self.shells() {
+            shell.update(cx, |shell, cx| shell.set_today(today, cx));
+        }
     }
 
     /// Picks up the sign-in from the last run, if there is one.
@@ -293,6 +329,8 @@ impl Session {
     pub(crate) fn add_window(&mut self, cx: &mut Context<Self>) -> usize {
         let id = self.next_seat;
         self.next_seat += 1;
+        // The clock may have passed midnight since it was last read.
+        self.read_clock(cx);
         let shell = self.projects_open.then(|| self.new_projects_shell(cx));
         let sample = matches!(self.stage, Stage::Sample).then(|| self.new_sample_shell(cx));
         self.seats.push(Seat { id, shell, sample });

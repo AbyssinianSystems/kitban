@@ -34,7 +34,9 @@ fn main() -> ExitCode {
         gpui_kit::init(cx);
         theme::install(cx);
         let github = GitHub::new(CLIENT_ID);
-        let session = cx.new(|cx| Session::new(github, Files::for_user(), Zoned::now().date(), cx));
+        let today = || Zoned::now().date();
+        let session = cx.new(|cx| Session::new(github, Files::for_user(), today(), cx));
+        session.update(cx, |session, cx| session.follow_clock(today, cx));
         SessionWindow::open(session.clone(), cx).detach_and_log_err(cx);
         if let Some(launches) = launches {
             SessionWindow::open_for_launches(launches, session, cx);
