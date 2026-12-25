@@ -125,6 +125,11 @@ fn never_left(error: &ureq::Error) -> bool {
 pub struct Handoffs {
     /// The id of the routine that cards go to, once one is set up.
     pub routine: Option<String>,
+    /// Whether the place the routine is kept has yet to answer a save or a
+    /// removal.
+    pub storing: bool,
+    /// Why the routine is not kept, or not gone, the way the user asked.
+    pub store_problem: Option<String>,
     /// The cards sent since Kitban opened, each with the page of its run where
     /// Claude named one.
     pub sent: HashMap<ItemId, Option<String>>,
