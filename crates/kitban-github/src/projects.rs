@@ -144,9 +144,17 @@ impl GitHub {
                     })
                     .collect();
             }
-            for node in page.items.nodes.into_iter().flatten().flatten() {
-                match item(node) {
-                    Some(item) => project.items.push(item),
+            for node in page.items.nodes.into_iter().flatten() {
+                match node.map(item) {
+                    Some(Some(item)) => project.items.push(item),
+                    // GitHub withholds the content of an item on purpose, and
+                    // says so with an error too, so that is not a failure.
+                    Some(None) => hidden_items += 1,
+                    // A whole item left out next to an error is a page GitHub
+                    // could not finish. Showing it would drop cards unsaid.
+                    None if !warnings.is_empty() => {
+                        return Err(Error::Refused(warnings.join("; ")));
+                    }
                     None => hidden_items += 1,
                 }
             }

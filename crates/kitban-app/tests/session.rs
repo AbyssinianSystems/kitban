@@ -1631,6 +1631,19 @@ fn a_moved_column_stays_in_place_after_a_refresh(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_refresh_github_only_half_answers_keeps_the_cards_and_says_so(cx: &mut TestAppContext) {
+    let mut partial = plan(&[("a", "todo")]);
+    partial["data"]["node"]["items"]["nodes"] = json!([null, null]);
+    partial["errors"] = json!([{"message": "Something went wrong while executing your query."}]);
+    let (server, window) = open_plan(cx, MAY_MOVE, vec![(200, "", partial)]);
+
+    click(cx, window, "refresh");
+    assert_eq!(server.count(), 5);
+    assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
+    assert!(problems(cx, window).contains("Something went wrong"));
+}
+
+#[gpui_kit::test]
 fn a_column_another_copy_placed_shows_there_once_a_project_has_it(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("settings.json");
