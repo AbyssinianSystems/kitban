@@ -233,12 +233,25 @@ impl SettingChange {
             _ => false,
         }
     }
+
+    /// Whether `newer` takes the place of this change, so that the user need not
+    /// hear about this one. Moves of different columns both count.
+    fn replaced_by(&self, newer: &Self) -> bool {
+        match (self, newer) {
+            (Self::ColumnMove(one), Self::ColumnMove(other)) => one.column == other.column,
+            _ => self.same_setting(newer),
+        }
+    }
 }
 
 /// Changes to make again with the next one, because saving them failed.
 #[derive(Debug, Default)]
 pub struct UnsavedChanges {
     changes: Vec<SettingChange>,
+    /// Later ones, picked since the file became unreadable. What the file had
+    /// just before is not known, so a mended file does not show whether another
+    /// setting in it is older or newer. The user's pick then wins.
+    over_unreadable: Vec<SettingChange>,
     /// Changes given up for a newer choice in the file, while the window still
     /// shows them. At most one for each setting.
     given_up: Vec<SettingChange>,
@@ -256,6 +269,7 @@ impl UnsavedChanges {
     pub fn new(seen: Settings) -> Self {
         Self {
             changes: vec![],
+            over_unreadable: vec![],
             given_up: vec![],
             seen,
             unreadable: None,
@@ -284,14 +298,19 @@ impl UnsavedChanges {
     }
 
     /// Takes note of what the file has now, and gives up the changes to settings
-    /// that are different since the last look. `held` is what the window shows.
+    /// that are different since the last look, but not those picked while the
+    /// file was unreadable. `held` is what the window shows.
     fn see(&mut self, saved: &Settings, held: &Settings) {
         let seen = std::mem::replace(&mut self.seen, saved.clone());
         let (kept, given_up) = std::mem::take(&mut self.changes)
             .into_iter()
             .partition(|change| saved.leaves(&seen, change));
         self.changes = kept;
+        self.changes.append(&mut self.over_unreadable);
         for change in given_up {
+            if self.changes.iter().any(|kept| change.replaced_by(kept)) {
+                continue;
+            }
             self.forget_given_up(&change);
             self.given_up.push(change);
         }
@@ -306,6 +325,16 @@ impl UnsavedChanges {
             held.take_setting(&self.seen, change);
         }
         held
+    }
+
+    /// Adds one the user picked just now, which is the newest.
+    fn add(&mut self, change: SettingChange) {
+        self.forget_given_up(&change);
+        if self.unreadable.is_some() {
+            self.over_unreadable.push(change);
+        } else {
+            self.changes.push(change);
+        }
     }
 
     /// Drops what was given up for the setting that `change` is about.
@@ -401,8 +430,9 @@ impl SettingsFile {
 
     /// Makes `change`, and those in `unsaved` that no newer choice replaced, to
     /// the settings in the file as they are now, which another copy of Kitban
-    /// may have saved. Other copies wait until this is done. If the file is
-    /// missing or unreadable, they are made to `held` instead, with the newer
+    /// may have saved. Those picked while the file was unreadable are made to a
+    /// mended one whatever it has. Other copies wait until this is done. If the
+    /// file is missing or unreadable, they are made to `held` instead, with the newer
     /// choices that earlier changes were given up for, after a backup of an
     /// unreadable one. Returns where that backup is once the unreadable file
     /// is gone, also if an earlier call made it or another copy of Kitban did,
@@ -418,7 +448,6 @@ impl SettingsFile {
         let saved = self.read();
         match &saved {
             Ok(Some(saved)) => {
-                unsaved.see(saved, &held);
                 if let Some(looked_at) = unsaved.unreadable.take() {
                     let replaced = match &saved.old_settings {
                         Some(SavedOldSettings::Known(old)) if old.replaced_at >= looked_at => {
@@ -426,17 +455,20 @@ impl SettingsFile {
                         }
                         _ => None,
                     };
+                    if replaced.is_some() {
+                        // Another copy of Kitban saved it after those were picked.
+                        unsaved.changes.append(&mut unsaved.over_unreadable);
+                    }
                     // Otherwise the user mended the file, and needs no copy.
                     unsaved.backup = replaced
                         .and_then(|old| self.copy_of(old).or_else(|| unsaved.backup.take()));
                 }
+                unsaved.see(saved, &held);
             }
             Ok(None) => {}
             Err(file) => unsaved.unreadable = Some(file.looked_at),
         }
-        // The user picked this one just now, so it is the newest.
-        unsaved.forget_given_up(&change);
-        unsaved.changes.push(change);
+        unsaved.add(change);
         let _lock = lock?;
         let still_there = saved.is_err();
         if still_there {
@@ -459,7 +491,7 @@ impl SettingsFile {
                 ..unsaved.without_given_up(held.clone())
             }
         });
-        settings.apply_all(&unsaved.changes);
+        settings.apply_all(&[&unsaved.changes[..], &unsaved.over_unreadable].concat());
         if let Err(error) = self.save(&settings) {
             let Some(backup) = &unsaved.backup else {
                 return Err(error);
@@ -473,6 +505,7 @@ impl SettingsFile {
             return Err(io::Error::new(error.kind(), problem));
         }
         unsaved.changes.clear();
+        unsaved.over_unreadable.clear();
         unsaved.see(&settings, &held);
         unsaved.unreadable = None;
         // The user may have deleted it since.
@@ -655,7 +688,7 @@ mod tests {
         fs::write(&path, after).unwrap();
         file.change(unrelated("last"), &mut unsaved, Settings::default())
             .unwrap();
-        assert!(unsaved.changes.is_empty());
+        assert!(unsaved.changes.is_empty() && unsaved.over_unreadable.is_empty());
         let settings = file.load().unwrap();
         assert_eq!(settings.columns().column("last"), "Elsewhere");
         assert_eq!(unsaved.seen, settings);
@@ -875,13 +908,118 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_after_unreadable_settings_compares_with_those_last_read() {
+    fn a_pick_over_unreadable_settings_wins_when_the_file_is_mended() {
         let change = SettingChange::Icons(IconSet::Color);
         let solid = r#"{"icons": "solid"}"#;
-        let settings = retry(change.clone(), solid, &["{ oops"], solid);
-        assert_eq!(settings.icons(), IconSet::Color);
-        let settings = retry(change, solid, &["{ oops"], r#"{"icons": "cat"}"#);
+        let cat = r#"{"icons": "cat"}"#;
+        // The mended file has what was last read, or what another copy saved
+        // before the file became unreadable.
+        for (after, during) in [
+            (solid, ["{ oops"].as_slice()),
+            (cat, &["{ oops"]),
+            (cat, &["{ oops", "{ still"]),
+        ] {
+            let settings = retry(change.clone(), solid, during, after);
+            assert_eq!(settings.icons(), IconSet::Color, "{after} {during:?}");
+        }
+        // Another copy picked Cat after this one saw the mended file.
+        let settings = retry(change, solid, &["{ oops", solid], cat);
         assert_eq!(settings.icons(), IconSet::Cat);
+    }
+
+    #[test]
+    fn a_pick_made_before_the_file_became_unreadable_gives_way_to_a_newer_one() {
+        let change = SettingChange::Icons(IconSet::Color);
+        let cat = r#"{"icons": "cat"}"#;
+        let solid = r#"{"icons": "solid"}"#;
+        let settings = retry(change.clone(), cat, &[cat, "{ oops"], solid);
+        assert_eq!(settings.icons(), IconSet::Solid);
+        let settings = retry(change, cat, &[cat, "{ oops"], cat);
+        assert_eq!(settings.icons(), IconSet::Color);
+    }
+
+    #[test]
+    fn a_pick_over_settings_unreadable_at_launch_wins_when_the_file_is_mended() {
+        let solid = r#"{"icons": "solid"}"#;
+        let newer = r#"{"icons": "cat"}"#;
+        // Whether another copy started the file over instead, after the pick.
+        for replaced in [false, true] {
+            // Whether a save failed over the readable file before another copy
+            // picked Cat.
+            for seen_mended in [false, true] {
+                let folder = tempfile::tempdir().unwrap();
+                let path = folder.path().join("settings.json");
+                let file = SettingsFile::new(&path);
+                fs::write(&path, "{ oops").unwrap();
+                let mut unsaved = UnsavedChanges::after_unreadable(file.load().unwrap_err());
+                let held = Settings {
+                    icons: SavedIcons::Known(IconSet::Color),
+                    ..Settings::default()
+                };
+                let mut change = |change| file.change(change, &mut unsaved, held.clone());
+                let unrelated = || SettingChange::Column {
+                    status: "Ready".into(),
+                    column: "Todo".into(),
+                };
+
+                // A folder where a save writes its draft makes the save fail.
+                let draft = folder.path().join("settings.json.new");
+                fs::create_dir(&draft).unwrap();
+                change(SettingChange::Icons(IconSet::Color)).unwrap_err();
+                let mended = if replaced {
+                    let old = serde_json::json!({"replaced_at": now()});
+                    serde_json::json!({"icons": "solid", "old_settings": old}).to_string()
+                } else {
+                    solid.into()
+                };
+                fs::write(&path, mended).unwrap();
+                if seen_mended {
+                    change(unrelated()).unwrap_err();
+                    fs::write(&path, newer).unwrap();
+                }
+                fs::remove_dir(&draft).unwrap();
+                change(unrelated()).unwrap();
+
+                let (icons, given_up) = match (replaced, seen_mended) {
+                    (false, false) => (IconSet::Color, 0),
+                    (true, false) => (IconSet::Solid, 1),
+                    (_, true) => (IconSet::Cat, 1),
+                };
+                let settings = file.load().unwrap();
+                assert_eq!(settings.icons(), icons, "{replaced} {seen_mended}");
+                assert_eq!(settings.columns().column("Ready"), "Todo");
+                assert_eq!(unsaved.given_up().len(), given_up);
+            }
+        }
+    }
+
+    #[test]
+    fn a_pick_made_again_over_unreadable_settings_is_not_reported_as_given_up() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        let file = SettingsFile::new(&path);
+        let mut unsaved = UnsavedChanges::new(Settings::default());
+        // A folder where a save writes its draft makes the save fail.
+        fs::create_dir(folder.path().join("settings.json.new")).unwrap();
+        let held = Settings {
+            icons: SavedIcons::Known(IconSet::Color),
+            ..Settings::default()
+        };
+        let icons = SettingChange::Icons(IconSet::Color);
+        let column = SettingChange::Column {
+            status: "Ready".into(),
+            column: "Todo".into(),
+        };
+        for (text, change) in [
+            (r#"{"icons": "cat"}"#, icons.clone()),
+            ("{ oops", icons.clone()),
+            (r#"{"icons": "solid"}"#, column.clone()),
+        ] {
+            fs::write(&path, text).unwrap();
+            file.change(change, &mut unsaved, held.clone()).unwrap_err();
+        }
+        assert!(unsaved.given_up().is_empty());
+        assert_eq!(unsaved.changes, [icons, column]);
     }
 
     #[test]
