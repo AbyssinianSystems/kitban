@@ -1733,6 +1733,21 @@ fn a_refresh_that_loses_the_next_page_keeps_the_cards_and_says_so(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn a_refresh_that_gets_the_same_page_again_keeps_the_cards_and_says_so(cx: &mut TestAppContext) {
+    let mut same = plan(&[("a", "done")]);
+    same["data"]["node"]["items"]["pageInfo"] =
+        json!({"hasNextPage": true, "endCursor": "same-page"});
+    let answers = vec![(200, "", same.clone()), (200, "", same)];
+    let (server, window) = open_plan(cx, MAY_MOVE, answers);
+
+    click(cx, window, "refresh");
+    assert_eq!(server.count(), 6);
+    assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
+    let problem = problems(cx, window);
+    assert!(problem.contains("one it already sent"), "{problem}");
+}
+
+#[gpui_kit::test]
 fn a_card_missed_while_its_project_loaded_is_said_and_comes_with_a_retry(cx: &mut TestAppContext) {
     // `b` moves from the second page to the first between the two answers.
     let mut first = plan(&[("a", "todo")]);
