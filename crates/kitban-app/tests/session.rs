@@ -1002,17 +1002,27 @@ fn projects_come_back_after_a_restart_even_offline(cx: &mut TestAppContext) {
         projects: Some(file.clone()),
         ..Files::default()
     };
+    // One item is withheld whole, and a part of the other one.
+    let mut partial = project();
+    partial["errors"] = json!([{
+        "type": "FORBIDDEN",
+        "path": ["node", "items", "nodes", 0, "content", "assignees", "nodes", 0],
+        "message": "Resource not accessible",
+    }]);
     let server = stand_in(vec![
         (200, "", code()),
         (200, "", json!({"access_token": "token-1"})),
         (200, "", projects()),
-        (200, "", project()),
+        (200, "", partial),
     ]);
     let window = open_with(cx, &server, files.clone());
     sign_in(cx, window);
     click(cx, window, "project-P1");
     click(cx, window, "open-projects");
     assert!(shows(cx, window, "card-draft"));
+    let hidden = "1 item hidden by GitHub\n\
+                  Some dates, labels or assignees of 1 item hidden by GitHub";
+    assert_eq!(label(cx, window, "hidden-items"), hidden);
 
     // The stand-in has no answers left, so it refuses connections from here on.
     let token = serde_json::from_value(json!({
@@ -1034,6 +1044,7 @@ fn projects_come_back_after_a_restart_even_offline(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(shows(cx, window, "card-draft"));
     assert!(shows(cx, window, "problems"), "says the board is old");
+    assert_eq!(label(cx, window, "hidden-items"), hidden);
 
     // Choosing needs a connection, but failing to must not lose the board.
     click(cx, window, "choose");

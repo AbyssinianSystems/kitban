@@ -616,11 +616,16 @@ fn an_item_github_withholds_a_part_of_loads_and_is_counted() {
             assert_eq!(item.labels.is_empty(), gone("labels"));
 
             // Of an item on two pages, only the later answer counts.
-            let mut first = partial.clone();
-            first["data"]["node"]["items"]["pageInfo"] =
-                json!({"hasNextPage": true, "endCursor": "next-page"});
-            let loaded = load(vec![first, whole.clone()]).unwrap();
-            assert_eq!((loaded.hidden_items, loaded.incomplete_items), (1, 0));
+            for (first, second, incomplete) in [(&partial, &whole, 0), (&whole, &partial, 1)] {
+                let mut first = first.clone();
+                first["data"]["node"]["items"]["pageInfo"] =
+                    json!({"hasNextPage": true, "endCursor": "next-page"});
+                let loaded = load(vec![first, second.clone()]).unwrap();
+                assert_eq!(
+                    (loaded.hidden_items, loaded.incomplete_items),
+                    (1, incomplete)
+                );
+            }
         }
     }
 
