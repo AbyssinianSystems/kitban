@@ -144,6 +144,55 @@ fn signing_in_leads_to_a_chosen_project_on_the_board(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn dates_and_labels_github_withholds_are_said_to_be_missing(cx: &mut TestAppContext) {
+    let mut partial = project();
+    // The issue is there, but not its dates and labels.
+    partial["data"]["node"]["items"]["nodes"] = json!([{
+        "id": "issue", "status": null, "fieldValues": {"nodes": []},
+        "content": {
+            "__typename": "Issue",
+            "title": "Fix it",
+            "state": "OPEN",
+            "number": 7,
+            "repository": {"nameWithOwner": "me/app"},
+            "assignees": {"nodes": []},
+            "labels": null,
+            "issueFieldValues": null,
+        },
+    }]);
+    let whole = partial.clone();
+    partial["errors"] = json!(["labels", "issueFieldValues"].map(|part| json!({
+        "type": "FORBIDDEN",
+        "path": ["node", "items", "nodes", 0, "content", part],
+        "message": "Resource not accessible",
+    })));
+    let server = stand_in(vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-1"})),
+        (200, "", projects()),
+        (200, "", partial),
+        (200, "", whole),
+    ]);
+    let window = open(cx, &server);
+    click(cx, window, "sign-in");
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    click(cx, window, "project-P1");
+    click(cx, window, "open-projects");
+    assert!(shows(cx, window, "card-issue"));
+    assert!(!shows(cx, window, "problems"));
+    assert_eq!(
+        label(cx, window, "hidden-items"),
+        "Some dates, labels or assignees of 1 item hidden by GitHub"
+    );
+    // Nothing says that more access to private items would bring them back.
+    assert!(!shows(cx, window, "show-private"));
+
+    click(cx, window, "refresh");
+    assert!(!shows(cx, window, "hidden-items"));
+}
+
+#[gpui_kit::test]
 fn a_revoked_sign_in_returns_to_the_sign_in_screen(cx: &mut TestAppContext) {
     let server = stand_in(vec![
         (200, "", code()),
@@ -953,17 +1002,27 @@ fn projects_come_back_after_a_restart_even_offline(cx: &mut TestAppContext) {
         projects: Some(file.clone()),
         ..Files::default()
     };
+    // One item is withheld whole, and a part of the other one.
+    let mut partial = project();
+    partial["errors"] = json!([{
+        "type": "FORBIDDEN",
+        "path": ["node", "items", "nodes", 0, "content", "assignees", "nodes", 0],
+        "message": "Resource not accessible",
+    }]);
     let server = stand_in(vec![
         (200, "", code()),
         (200, "", json!({"access_token": "token-1"})),
         (200, "", projects()),
-        (200, "", project()),
+        (200, "", partial),
     ]);
     let window = open_with(cx, &server, files.clone());
     sign_in(cx, window);
     click(cx, window, "project-P1");
     click(cx, window, "open-projects");
     assert!(shows(cx, window, "card-draft"));
+    let hidden = "1 item hidden by GitHub\n\
+                  Some dates, labels or assignees of 1 item hidden by GitHub";
+    assert_eq!(label(cx, window, "hidden-items"), hidden);
 
     // The stand-in has no answers left, so it refuses connections from here on.
     let token = serde_json::from_value(json!({
@@ -985,6 +1044,7 @@ fn projects_come_back_after_a_restart_even_offline(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(shows(cx, window, "card-draft"));
     assert!(shows(cx, window, "problems"), "says the board is old");
+    assert_eq!(label(cx, window, "hidden-items"), hidden);
 
     // Choosing needs a connection, but failing to must not lose the board.
     click(cx, window, "choose");
