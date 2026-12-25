@@ -2,6 +2,8 @@
 
 use gpui_kit::{App, AppContext as _, Task};
 
+use crate::credential_removal;
+
 /// Where the routine's trigger is kept in the system's credential store: its
 /// URL as the name and its token as the secret. Apart from the sign-in, so
 /// that signing out of GitHub leaves it alone.
@@ -13,7 +15,7 @@ pub trait RoutineStore {
     /// Keeps this trigger in place of any other.
     fn write(&self, url: &str, token: &[u8], cx: &mut App) -> Task<Result<(), String>>;
 
-    /// Keeps no trigger from now on.
+    /// Keeps no trigger from now on. One that was already gone is no failure.
     fn delete(&self, cx: &mut App) -> Task<Result<(), String>>;
 }
 
@@ -27,7 +29,6 @@ impl RoutineStore for SystemStore {
     }
 
     fn delete(&self, cx: &mut App) -> Task<Result<(), String>> {
-        let delete = cx.delete_credentials(CREDENTIAL);
-        cx.background_spawn(async move { delete.await.map_err(|error| format!("{error:#}")) })
+        credential_removal::remove(CREDENTIAL, cx)
     }
 }
