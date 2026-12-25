@@ -1,6 +1,6 @@
 //! Sends cards to Claude for every window, and keeps the routine they go to.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::prelude::*;
@@ -32,6 +32,11 @@ pub(super) struct Handoff {
     /// The cards sent since Kitban opened, each with the page of its run where
     /// Claude named one. Not kept for the next launch.
     sent: HashMap<ItemId, Option<String>>,
+    /// The cards with a send that has no answer yet, from any window.
+    on_the_way: HashSet<ItemId>,
+    /// The cards whose send may have started a run without an answer, each
+    /// with what the user was told, until a later send of the card goes.
+    may_have_run: HashMap<ItemId, String>,
 }
 
 impl Default for Handoff {
@@ -45,6 +50,8 @@ impl Default for Handoff {
             unanswered: 0,
             store_problem: None,
             sent: HashMap::new(),
+            on_the_way: HashSet::new(),
+            may_have_run: HashMap::new(),
         }
     }
 }
@@ -77,6 +84,8 @@ impl Session {
             storing: self.handoff.unanswered > 0,
             store_problem: self.handoff.store_problem.clone(),
             sent: self.handoff.sent.clone(),
+            on_the_way: self.handoff.on_the_way.clone(),
+            unanswered: self.handoff.may_have_run.clone(),
         }
     }
 
@@ -237,7 +246,8 @@ impl Session {
         .detach();
     }
 
-    /// Sends `text` for a card to the routine, once. Marks the card in every
+    /// Sends `text` for a card to the routine, once, unless a send of that card
+    /// from any window still waits for its answer. Marks the card in every
     /// window if it went, and says in `shell` why if it did not.
     pub(super) fn send_card(
         &mut self,
@@ -251,18 +261,20 @@ impl Session {
             let sent = Err(NotSent::refused("Set up a routine in Settings first."));
             return shell.update(cx, |shell, cx| shell.finish_draft(send, sent, cx));
         };
+        if !self.handoff.on_the_way.insert(item.clone()) {
+            let sent = Err(NotSent::refused(
+                "This card is already on its way to Claude.",
+            ));
+            return shell.update(cx, |shell, cx| shell.finish_draft(send, sent, cx));
+        }
+        self.show_handoffs(cx);
         let claude = self.handoff.claude.clone();
         let call = cx.background_spawn(async move { claude.send(&routine, &text) });
         let shell = shell.downgrade();
         cx.spawn(async move |this, cx| {
             let sent = call.await;
-            this.update(cx, |this, cx| {
-                if let Ok(sent) = &sent {
-                    this.handoff.sent.insert(item.clone(), sent.session.clone());
-                    this.show_handoffs(cx);
-                }
-            })
-            .ok();
+            this.update(cx, |this, cx| this.take_answer(&item, &sent, cx))
+                .ok();
             shell
                 .update(cx, |shell, cx| {
                     shell.finish_draft(send, sent.map(drop), cx);
@@ -270,6 +282,35 @@ impl Session {
                 .ok();
         })
         .detach();
+    }
+
+    /// Notes for every window what became of the send of a card.
+    fn take_answer(
+        &mut self,
+        item: &ItemId,
+        sent: &Result<claude::Sent, NotSent>,
+        cx: &mut Context<Self>,
+    ) {
+        self.handoff.on_the_way.remove(item);
+        match sent {
+            Ok(sent) => {
+                self.handoff.sent.insert(item.clone(), sent.session.clone());
+                self.handoff.may_have_run.remove(item);
+            }
+            Err(not_sent) if not_sent.may_have_run => {
+                let why = not_sent.why.clone();
+                self.handoff.may_have_run.insert(item.clone(), why);
+            }
+            // A refusal started nothing, and takes back no earlier warning.
+            Err(_) => {}
+        }
+        self.show_handoffs(cx);
+        if sent.is_ok() {
+            // A dialog that still offers the card would send it a second time.
+            for shell in self.shells() {
+                shell.update(cx, |shell, cx| shell.close_sent(item, cx));
+            }
+        }
     }
 }
 

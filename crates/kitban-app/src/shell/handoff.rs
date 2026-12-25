@@ -32,13 +32,10 @@ enum Stage {
     Reading,
     /// The user reads what will go, and nothing has gone.
     Ready,
-    /// Its answer is the one with this number.
-    Sending(u64),
+    /// It left this dialog, and the answer has yet to come.
+    Sending,
     /// Nothing went, for this reason in words for the user.
     Failed(SharedString),
-    /// Whether the card went is not known, and the user was told so. Sending
-    /// again may start a second run.
-    Unanswered(SharedString),
 }
 
 /// A send that failed with its dialog closed.
@@ -64,8 +61,8 @@ pub(super) struct ClaudeSeat {
     /// Made when first drawn, which needs a window.
     fields: Option<Fields>,
     draft: Option<Draft>,
-    /// The sends that have no answer yet, by number, each with the card and its
-    /// title. Closing the dialog leaves them here.
+    /// The sends from this window that have no answer yet, by number, each
+    /// with the card and its title. Closing the dialog leaves them here.
     on_the_way: HashMap<u64, (ItemId, String)>,
     /// The number of the last send.
     sends: u64,
@@ -129,7 +126,7 @@ impl Shell {
     }
 
     /// Closes the card that was sent, or says why it was not: in its dialog if
-    /// that still waits for this answer, and over the window if not.
+    /// that is open and shows the card, and over the window if not.
     pub(crate) fn finish_draft(
         &mut self,
         send: u64,
@@ -139,16 +136,15 @@ impl Shell {
         let Some((item, title)) = self.claude.on_the_way.remove(&send) else {
             return;
         };
-        let waiting = self
+        // A dialog that is still reading has no text to try again with.
+        let open = self
             .claude
             .draft
             .as_mut()
-            .filter(|draft| draft.stage == Stage::Sending(send));
-        match (sent, waiting) {
-            (Ok(()), waiting) => {
-                if waiting.is_some() {
-                    self.claude.draft = None;
-                }
+            .filter(|draft| draft.item == item && draft.stage != Stage::Reading);
+        match (sent, open) {
+            (Ok(()), _) => {
+                self.close_sent(&item, cx);
                 // What was refused has gone now. A send without an answer may
                 // have started a run too, so that warning stays.
                 self.claude
@@ -156,8 +152,10 @@ impl Shell {
                     .retain(|unsent| unsent.item != item || unsent.may_have_run);
             }
             (Err(not_sent), Some(draft)) => {
+                // After an answer that never came, the dialog warns for as
+                // long as the session says a run may have started.
                 draft.stage = if not_sent.may_have_run {
-                    Stage::Unanswered(not_sent.why.into())
+                    Stage::Ready
                 } else {
                     Stage::Failed(not_sent.why.into())
                 };
@@ -177,6 +175,20 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// Closes the dialog of a card that has just gone, from this window or
+    /// another. Its mark says so, and the dialog would send it a second time.
+    pub(crate) fn close_sent(&mut self, item: &ItemId, cx: &mut Context<Self>) {
+        if self
+            .claude
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.item == *item)
+        {
+            self.claude.draft = None;
+            cx.notify();
+        }
     }
 
     /// The open card, if it is `item` and GitHub has yet to say what it says.
@@ -226,12 +238,16 @@ impl Shell {
         let Some(text) = draft.text.clone() else {
             return;
         };
-        if matches!(draft.stage, Stage::Reading | Stage::Sending(_)) {
+        // One send of a card at a time, from whichever window: every call
+        // the endpoint takes starts a run.
+        if matches!(draft.stage, Stage::Reading | Stage::Sending)
+            || self.claude.handoffs.on_the_way.contains(&draft.item)
+        {
             return;
         }
         self.claude.sends += 1;
         let send = self.claude.sends;
-        draft.stage = Stage::Sending(send);
+        draft.stage = Stage::Sending;
         let item = draft.item.clone();
         // Kept now, because the card may be gone by the time the answer comes.
         let projects = &self.board.read(cx).workspace().projects;
@@ -400,8 +416,17 @@ impl Shell {
     pub(super) fn render_draft(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let draft = self.claude.draft.as_ref()?;
         let routine = self.claude.handoffs.routine.clone().unwrap_or_default();
+        let sending = draft.stage == Stage::Sending;
+        // An earlier send of this card, from this dialog before it was closed
+        // or from another window, has no answer yet.
+        let waiting = sending || self.claude.handoffs.on_the_way.contains(&draft.item);
+        let unanswered = self.claude.handoffs.unanswered.get(&draft.item);
         let about = match draft.stage {
             Stage::Reading => "Getting the card from GitHub…".to_string(),
+            _ if waiting && !sending => format!(
+                "This card is already on its way to your routine {routine}. It can go \
+                 again once that send has an answer."
+            ),
             _ => format!(
                 "This starts a run of your routine {routine} with the text below. Nothing \
                  comes back to Kitban."
@@ -425,37 +450,42 @@ impl Shell {
                 .text_color(theme::TEXT_SOFT)
                 .child(text)
         });
-        let problem = match &draft.stage {
-            Stage::Failed(why) | Stage::Unanswered(why) => Some(
-                warning_box()
-                    .id("claude-problem")
-                    .role(Role::Alert)
-                    .aria_label(why.clone())
-                    .test_support()
-                    .flex_none()
-                    .child(div().flex_1().min_w_0().child(why.clone())),
-            ),
-            _ => None,
-        };
-        let sending = matches!(draft.stage, Stage::Sending(_));
+        let mut problems: Vec<SharedString> = Vec::new();
+        if let Stage::Failed(why) = &draft.stage {
+            problems.push(why.clone());
+        }
+        // Not while the send the user just asked for is on its way.
+        if let Some(why) = unanswered.filter(|_| !sending) {
+            problems.push(why.clone().into());
+        }
+        let problem = (!problems.is_empty()).then(|| {
+            warning_box()
+                .id("claude-problem")
+                .role(Role::Alert)
+                .aria_label(problems.join("\n"))
+                .test_support()
+                .flex_none()
+                .child(v_flex().flex_1().min_w_0().gap_1().children(problems))
+        });
         let send = draft.text.is_some().then(|| {
-            // Its own button after an answer that never came, so that the press
-            // that may start a second run is not the one for a plain retry.
+            // Its own button while a run may have started without an answer,
+            // so that the press that may start a second run is not the one for
+            // a plain send or retry.
             let (id, label) = match draft.stage {
+                _ if unanswered.is_some() => ("claude-send-again", "Send a second time"),
                 Stage::Failed(_) => ("claude-send", "Try again"),
-                Stage::Unanswered(_) => ("claude-send-again", "Send a second time"),
                 _ => ("claude-send", "Send"),
             };
             main_button(id)
                 .h(px(36.))
                 .label(label)
-                .loading(sending)
-                .disabled(sending)
+                .loading(waiting)
+                .disabled(waiting)
                 .on_click(cx.listener(|this, _, _, cx| this.send_draft(cx)))
         });
         let close = other_button("claude-cancel")
             .h(px(36.))
-            .label(if sending { "Close" } else { "Cancel" })
+            .label(if waiting { "Close" } else { "Cancel" })
             .on_click(cx.listener(|this, _, _, cx| this.close_draft(cx)));
         Some(
             scrim().id("claude-draft").test_support().child(
@@ -506,50 +536,154 @@ fn scrim() -> Div {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use gpui_kit::TestAppContext;
 
     use super::*;
     use crate::board_view::BoardView;
 
-    #[gpui_kit::test]
-    fn the_answer_to_one_send_leaves_the_dialog_of_another_alone(cx: &mut TestAppContext) {
+    fn lost() -> NotSent {
+        NotSent {
+            why: "No answer came.".into(),
+            may_have_run: true,
+        }
+    }
+
+    /// A shell on its own, with the numbers of the sends it asks for.
+    fn shell(cx: &mut TestAppContext) -> (Entity<Shell>, Rc<RefCell<Vec<u64>>>) {
         cx.update(gpui_kit::init);
         let today = jiff::civil::date(2027, 3, 10);
         let board = cx.new(|_| BoardView::new(Default::default()));
         let shell = cx.new(|cx| Shell::new(board, Source::Sample, today, cx));
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let sends = asked.clone();
+        cx.update(|cx| {
+            cx.subscribe(&shell, move |_, event, _| {
+                if let ShellEvent::SendCard(_, _, send) = event {
+                    sends.borrow_mut().push(*send);
+                }
+            })
+            .detach();
+        });
+        (shell, asked)
+    }
+
+    /// Opens the card and presses its button, whatever that says.
+    fn open_and_send(this: &mut Shell, item: &ItemId, cx: &mut Context<Shell>) {
+        this.start_draft(item.clone(), cx);
+        this.show_draft(item, Ok("Fix it\n\nDetails.".into()), cx);
+        this.send_draft(cx);
+    }
+
+    /// What the session tells every window while a send of `item` is on its
+    /// way, and after it went without an answer.
+    fn told(on_the_way: bool, unanswered: bool, item: &ItemId) -> Handoffs {
+        Handoffs {
+            routine: Some("trig_1".into()),
+            on_the_way: on_the_way.then(|| item.clone()).into_iter().collect(),
+            unanswered: unanswered
+                .then(|| (item.clone(), "No answer came.".to_string()))
+                .into_iter()
+                .collect(),
+            ..Handoffs::default()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_card_closed_while_it_is_sent_does_not_go_again_from_its_dialog(cx: &mut TestAppContext) {
+        let (shell, asked) = shell(cx);
         let item = ItemId("a".into());
         shell.update(cx, |this, cx| {
-            let send = |this: &mut Shell, cx: &mut Context<Shell>| {
-                this.start_draft(item.clone(), cx);
-                this.show_draft(&item, Ok("Fix it\n\nDetails.".into()), cx);
-                this.send_draft(cx);
-            };
-            send(this, cx);
+            open_and_send(this, &item, cx);
+            this.set_handoffs(told(true, false, &item), cx);
             this.close_draft(cx);
-            send(this, cx);
 
-            // The first send gets no answer while the second is on its way.
-            let lost = NotSent {
-                why: "No answer came.".into(),
-                may_have_run: true,
-            };
-            this.finish_draft(1, Err(lost), cx);
+            // Opened again, the card waits for the send that is on its way.
+            open_and_send(this, &item, cx);
             let draft = this.claude.draft.as_ref().unwrap();
-            assert!(draft.stage == Stage::Sending(2), "still waiting");
+            assert!(draft.stage == Stage::Ready, "nothing left this dialog");
+            assert_eq!(this.claude.sends, 1);
+        });
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), [1], "one send was asked for");
+
+        shell.update(cx, |this, cx| {
+            // No answer came, which the open dialog says in place of the
+            // line over the window.
+            this.set_handoffs(told(false, true, &item), cx);
+            this.finish_draft(1, Err(lost()), cx);
+            assert!(this.claude.draft.is_some());
+            assert!(this.claude.unsent.is_empty());
+
+            // Asked for by the user now, a second send goes.
+            this.send_draft(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), [1, 2]);
+
+        shell.update(cx, |this, cx| {
+            this.finish_draft(2, Ok(()), cx);
+            assert!(this.claude.draft.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_card_that_went_closes_the_dialog_that_was_opened_since(cx: &mut TestAppContext) {
+        let (shell, asked) = shell(cx);
+        let item = ItemId("a".into());
+        shell.update(cx, |this, cx| {
+            open_and_send(this, &item, cx);
+            this.set_handoffs(told(true, false, &item), cx);
+            this.close_draft(cx);
+            open_and_send(this, &item, cx);
+
+            this.set_handoffs(told(false, false, &item), cx);
+            this.finish_draft(1, Ok(()), cx);
+            assert!(this.claude.draft.is_none(), "nothing left to press");
+            this.send_draft(cx);
+
+            // The dialog of another card stays.
+            let other = ItemId("b".into());
+            this.start_draft(other.clone(), cx);
+            this.close_sent(&item, cx);
+            assert!(this.claude.draft.as_ref().unwrap().item == other);
+        });
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), [1]);
+    }
+
+    #[gpui_kit::test]
+    fn an_answer_that_comes_with_the_dialog_closed_is_told_over_the_window(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, _asked) = shell(cx);
+        let item = ItemId("a".into());
+        shell.update(cx, |this, cx| {
+            open_and_send(this, &item, cx);
+            this.close_draft(cx);
+            // The user has opened another card since.
+            this.start_draft(ItemId("b".into()), cx);
+            this.finish_draft(1, Err(lost()), cx);
+            assert!(this.claude.draft.is_some(), "the other card stays open");
             let warning = "\u{201c}Fix it\u{201d} may have reached Claude. No answer came.";
             assert_eq!(this.claude.unsent[0].message, warning);
+            this.close_draft(cx);
 
-            // The second going does not undo that the first may have gone too.
+            // That the card goes later does not undo that it may have gone
+            // before.
+            open_and_send(this, &item, cx);
             this.finish_draft(2, Ok(()), cx);
             assert!(this.claude.draft.is_none());
             assert_eq!(this.claude.unsent.len(), 1);
 
             // A refusal is out of date once the card has gone.
-            send(this, cx);
+            open_and_send(this, &item, cx);
             this.close_draft(cx);
             this.finish_draft(3, Err(NotSent::refused("Refused.")), cx);
             assert_eq!(this.claude.unsent.len(), 2);
-            send(this, cx);
+            open_and_send(this, &item, cx);
             this.finish_draft(4, Ok(()), cx);
             assert_eq!(this.claude.unsent.len(), 1);
             assert_eq!(this.claude.unsent[0].message, warning);
