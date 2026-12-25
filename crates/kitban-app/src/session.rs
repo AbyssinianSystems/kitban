@@ -25,6 +25,7 @@ use crate::assets::{cat, sleeping_cat};
 use crate::board_view::BoardView;
 use crate::controls::{main_button, other_button, warning_box};
 use crate::icons::IconSet;
+use crate::instance::Request;
 use crate::projects_file::{OpenProjects, ProjectsFile, SaveError};
 use crate::sample::sample_workspace;
 use crate::settings::{SettingChange, Settings, SettingsFile, UnsavedChanges};
@@ -973,28 +974,29 @@ impl Session {
         let workspace = shell.read(cx).workspace(cx);
         self.columns = workspace.columns.clone();
         self.column_order = workspace.column_order.clone();
-        let Some(file) = &self.files.settings else {
-            return;
-        };
-        let held = Settings::new(&self.columns, &self.column_order, IconSet::current(cx));
-        let moved = matches!(change, SettingChange::ColumnMove(_));
-        match file.change(change, &mut self.unsaved_settings, held) {
-            Ok(backup) => {
-                self.settings_error = None;
-                // Another copy of Kitban may have moved or placed columns since.
-                let order = self.unsaved_settings.saved_column_order();
-                if moved && order != self.column_order {
-                    self.column_order = order.clone();
-                    shell.update(cx, |shell, cx| shell.set_column_order(order, cx));
+        // Without a file the settings still reach the other windows.
+        if let Some(file) = &self.files.settings {
+            let held = Settings::new(&self.columns, &self.column_order, IconSet::current(cx));
+            let moved = matches!(change, SettingChange::ColumnMove(_));
+            match file.change(change, &mut self.unsaved_settings, held) {
+                Ok(backup) => {
+                    self.settings_error = None;
+                    // Another copy of Kitban may have moved or placed columns since.
+                    let order = self.unsaved_settings.saved_column_order();
+                    if moved && order != self.column_order {
+                        self.column_order = order.clone();
+                        shell.update(cx, |shell, cx| shell.set_column_order(order, cx));
+                    }
+                    if let Some(backup) = backup
+                        && !self.settings_backups.contains(&backup)
+                    {
+                        self.settings_backups.push(backup);
+                    }
                 }
-                if let Some(backup) = backup
-                    && !self.settings_backups.contains(&backup)
-                {
-                    self.settings_backups.push(backup);
+                Err(error) => {
+                    self.settings_error =
+                        Some(format!("Your settings were not saved: {error}").into());
                 }
-            }
-            Err(error) => {
-                self.settings_error = Some(format!("Your settings were not saved: {error}").into());
             }
         }
         let problems = self.settings_problems();
@@ -1517,10 +1519,17 @@ impl SessionWindow {
 
     /// Opens a window for every later launch of Kitban, which `launches` tells
     /// of.
-    pub fn open_for_launches(launches: Receiver<()>, session: Entity<Session>, cx: &mut App) {
+    pub fn open_for_launches(launches: Receiver<Request>, session: Entity<Session>, cx: &mut App) {
         cx.spawn(async move |cx| {
-            while launches.recv().await.is_ok() {
-                cx.update(|cx| Self::open(session.clone(), cx).detach_and_log_err(cx));
+            while let Ok(request) = launches.recv().await {
+                // A launch that stopped waiting asks again.
+                if !request.take() {
+                    continue;
+                }
+                let window = cx.update(|cx| Self::open(session.clone(), cx));
+                if window.await.is_ok() {
+                    request.opened();
+                }
             }
         })
         .detach();

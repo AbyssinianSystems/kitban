@@ -3,13 +3,16 @@
 //!
 //! The running copy holds a lock on a file in the user's data folder, so a copy
 //! that crashed holds nothing. It listens on this computer only, and writes
-//! where beside the lock, with a key that a launch has to repeat.
+//! where beside the lock, with a key that a launch has to repeat. A launch is
+//! told "ok" once its window is open, and tries again until then.
 
 use std::fs::{self, File, TryLockError};
 use std::hash::{BuildHasher, RandomState};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,8 +21,15 @@ use async_channel::{Receiver, Sender};
 /// How long a launch waits for the running Kitban, which may still be starting.
 pub const PATIENCE: Duration = Duration::from_secs(5);
 
-/// How long one side waits for the other to say its line.
+/// How long one side waits for the other to say its line, all of it.
 const ANSWER_WAIT: Duration = Duration::from_secs(2);
+
+/// How long the running Kitban may take to open a window, before the launch
+/// that asked is left without an answer and asks again.
+#[cfg(not(test))]
+const WINDOW_WAIT: Duration = Duration::from_secs(4);
+#[cfg(test)]
+const WINDOW_WAIT: Duration = Duration::from_millis(300);
 
 const LOCK: &str = "kitban.lock";
 /// Holds the port the running Kitban listens on, and its key.
@@ -42,15 +52,43 @@ pub enum Launch {
 pub struct Running {
     /// Holds the lock.
     _lock: File,
-    /// Gets a message for every later launch.
-    launches: Receiver<()>,
+    /// Gets a request for every later launch.
+    launches: Receiver<Request>,
     address: SocketAddr,
 }
 
 impl Running {
-    /// A message arrives here for every later launch, which wants a window.
-    pub fn launches(&self) -> Receiver<()> {
+    /// A request arrives here for every later launch, which wants a window.
+    pub fn launches(&self) -> Receiver<Request> {
         self.launches.clone()
+    }
+}
+
+const WAITING: u8 = 0;
+const TAKEN: u8 = 1;
+const GIVEN_UP: u8 = 2;
+
+/// A later launch that wants a window. It is told so once the window is open.
+/// Dropped without that, the launch asks again.
+pub struct Request {
+    state: Arc<AtomicU8>,
+    opened: mpsc::Sender<()>,
+}
+
+impl Request {
+    /// Whether the launch still waits. If not, it has asked again or will, and
+    /// a window for this request would be one too many.
+    pub fn take(&self) -> bool {
+        let taken = self
+            .state
+            .compare_exchange(WAITING, TAKEN, Ordering::SeqCst, Ordering::SeqCst);
+        taken.is_ok()
+    }
+
+    /// Tells the launch that its window is open, which ends it.
+    pub fn opened(self) {
+        // The listener is gone only when Kitban is.
+        self.opened.send(()).ok();
     }
 }
 
@@ -62,9 +100,12 @@ impl Drop for Running {
     }
 }
 
-/// Where the running Kitban of this user is looked for.
+/// Where the running Kitban of this user is looked for. On Linux that is the
+/// folder the system keeps for this user on this computer, because a home
+/// folder can be shared with other computers, and so can a lock in it.
 pub fn folder_for_user() -> Option<PathBuf> {
-    Some(dirs::data_local_dir()?.join("kitban"))
+    let folder = dirs::runtime_dir().or_else(dirs::data_local_dir)?;
+    Some(folder.join("kitban"))
 }
 
 /// Becomes the running Kitban for `folder`, or asks the one that is for a
@@ -112,7 +153,7 @@ fn open_lock(folder: &Path) -> io::Result<File> {
 }
 
 /// Starts answering later launches. The caller holds the lock.
-fn listen(folder: &Path) -> io::Result<(Receiver<()>, SocketAddr)> {
+fn listen(folder: &Path) -> io::Result<(Receiver<Request>, SocketAddr)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let address = listener.local_addr()?;
     let key = new_key();
@@ -152,27 +193,46 @@ fn write_address(folder: &Path, address: &str) -> io::Result<()> {
     fs::rename(draft, path)
 }
 
-/// A key nobody can guess, from the random seed the standard library takes
-/// from the system.
+/// A key from the random seed the standard library takes from the system. The
+/// library does not promise that nobody can guess it. A guessed key opens a
+/// window of Kitban on its user's own screen and nothing else.
 fn new_key() -> String {
     let part = || RandomState::new().hash_one(0u8);
     format!("{:016x}{:016x}", part(), part())
 }
 
-/// Takes one launch's request, if it has the key.
-fn answer(stream: TcpStream, key: &str, launches: &Sender<()>) -> io::Result<()> {
-    stream.set_read_timeout(Some(ANSWER_WAIT))?;
+/// Takes one launch's request, if it has the key, and answers once its window
+/// is open.
+fn answer(stream: TcpStream, key: &str, launches: &Sender<Request>) -> io::Result<()> {
     stream.set_write_timeout(Some(ANSWER_WAIT))?;
-    if read_line(&stream, key.len() + 1)? != key {
+    if read_line(&stream, key.len() + 1, ANSWER_WAIT)? != key {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    let state = Arc::new(AtomicU8::new(WAITING));
+    let (opened, window) = mpsc::channel();
+    let request = Request {
+        state: state.clone(),
+        opened,
+    };
     launches
-        .try_send(())
+        .try_send(request)
         .map_err(|_| io::ErrorKind::BrokenPipe)?;
+    let waited = window.recv_timeout(WINDOW_WAIT);
+    let gave_up = || state.compare_exchange(WAITING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst);
+    let open = match waited {
+        Ok(()) => true,
+        // Kitban hangs or is closing. Without an answer the launch asks again.
+        Err(_) if gave_up().is_ok() => false,
+        // The window is on its way.
+        Err(_) => window.recv_timeout(WINDOW_WAIT).is_ok(),
+    };
+    if !open {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
     (&stream).write_all(b"ok\n")
 }
 
-/// Asks the running Kitban for a window.
+/// Asks the running Kitban for a window, and waits until it is open.
 fn ask(folder: &Path) -> io::Result<()> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let address = fs::read_to_string(folder.join(ADDRESS))?;
@@ -184,21 +244,36 @@ fn ask(folder: &Path) -> io::Result<()> {
     let key = lines.next().ok_or_else(invalid)?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, ANSWER_WAIT)?;
-    stream.set_read_timeout(Some(ANSWER_WAIT))?;
     stream.set_write_timeout(Some(ANSWER_WAIT))?;
     stream.write_all(format!("{key}\n").as_bytes())?;
     // Something else may have the port of a Kitban that is gone.
-    if read_line(&stream, 3)? != "ok" {
+    if read_line(&stream, 3, WINDOW_WAIT * 2 + ANSWER_WAIT)? != "ok" {
         return Err(invalid());
     }
     Ok(())
 }
 
-/// Reads a line of at most `limit` bytes, without its end.
-fn read_line(stream: &TcpStream, limit: usize) -> io::Result<String> {
-    let mut line = String::new();
-    BufReader::new(stream.take(limit as u64)).read_line(&mut line)?;
-    Ok(line.trim_end().to_string())
+/// Reads a line of at most `limit` bytes, without its end. All of it has to
+/// come within `wait`, however slowly the other side sends.
+fn read_line(mut stream: &TcpStream, limit: usize, wait: Duration) -> io::Result<String> {
+    let give_up = Instant::now() + wait;
+    let mut line = vec![];
+    let mut part = [0; 64];
+    while line.len() < limit && !line.contains(&b'\n') {
+        let left = give_up.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))?;
+        let room = (limit - line.len()).min(part.len());
+        match stream.read(&mut part[..room])? {
+            0 => break,
+            read => line.extend_from_slice(&part[..read]),
+        }
+    }
+    let end = line.iter().position(|byte| *byte == b'\n');
+    line.truncate(end.unwrap_or(line.len()));
+    Ok(String::from_utf8_lossy(&line).trim_end().to_string())
 }
 
 #[cfg(test)]
@@ -214,17 +289,57 @@ mod tests {
         }
     }
 
+    /// Opens a window, so to say, for each of the next `count` launches.
+    fn open_windows(running: &Running, count: usize) -> thread::JoinHandle<usize> {
+        let launches = running.launches();
+        thread::spawn(move || {
+            let mut opened = 0;
+            while opened < count {
+                let Ok(request) = launches.recv_blocking() else {
+                    break;
+                };
+                if request.take() {
+                    request.opened();
+                    opened += 1;
+                }
+            }
+            opened
+        })
+    }
+
     #[test]
     fn a_second_launch_asks_the_first_for_a_window() {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path().join("kitban");
         let running = first(&folder);
-        let launches = running.launches();
-        assert!(launches.is_empty());
+        let windows = open_windows(&running, 2);
 
         assert!(matches!(launch(&folder, SHORT), Launch::Handed));
         assert!(matches!(launch(&folder, SHORT), Launch::Handed));
-        assert_eq!(launches.len(), 2);
+        assert_eq!(windows.join().unwrap(), 2);
+        assert!(running.launches().is_empty());
+    }
+
+    #[test]
+    fn a_launch_is_not_done_before_its_window_is_open() {
+        let folder = tempfile::tempdir().unwrap();
+        let running = first(folder.path());
+
+        // As a Kitban whose windows hang: it hears the launch and opens nothing.
+        let started = Instant::now();
+        assert!(matches!(launch(folder.path(), SHORT), Launch::NoAnswer));
+        assert!(started.elapsed() >= WINDOW_WAIT);
+
+        // Once it is back, the launch it left waiting gets no window any more.
+        let launches = running.launches();
+        let stale = launches.recv_blocking().unwrap();
+        assert!(!stale.take());
+        assert!(launches.is_empty());
+
+        // As a Kitban that is closing: it drops what it hears.
+        let closing = thread::spawn(move || drop(launches.recv_blocking()));
+        assert!(matches!(launch(folder.path(), SHORT), Launch::NoAnswer));
+        closing.join().unwrap();
     }
 
     #[test]
@@ -236,8 +351,9 @@ mod tests {
         assert!(launches.is_closed());
 
         let again = first(folder.path());
+        let windows = open_windows(&again, 1);
         assert!(matches!(launch(folder.path(), SHORT), Launch::Handed));
-        assert_eq!(again.launches().len(), 1);
+        assert_eq!(windows.join().unwrap(), 1);
     }
 
     #[test]
@@ -275,15 +391,23 @@ mod tests {
         let said = |line: &str| {
             let mut stream = TcpStream::connect(running.address).unwrap();
             stream.write_all(line.as_bytes()).unwrap();
-            read_line(&stream, 3).unwrap_or_default()
+            read_line(&stream, 3, ANSWER_WAIT * 2).unwrap_or_default()
         };
         assert_eq!(said("let me in\n"), "");
         assert_eq!(said(&"0".repeat(4096)), "");
         assert!(running.launches().is_empty());
 
+        // One that says nothing, or too little, does not hold it up for long.
+        let started = Instant::now();
+        let silent = TcpStream::connect(running.address).unwrap();
+        assert_eq!(said("let"), "");
+        assert!(started.elapsed() < ANSWER_WAIT * 3);
+        drop(silent);
+
         // It still answers a real launch after those.
-        assert!(matches!(launch(folder.path(), SHORT), Launch::Handed));
-        assert_eq!(running.launches().len(), 1);
+        let windows = open_windows(&running, 1);
+        assert!(matches!(launch(folder.path(), SHORT * 20), Launch::Handed));
+        assert_eq!(windows.join().unwrap(), 1);
     }
 
     #[test]

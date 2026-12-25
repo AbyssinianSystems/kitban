@@ -1866,15 +1866,20 @@ fn newest_window(
     new[0].downcast().unwrap()
 }
 
-/// Starts Kitban once more, as another process would, and lets the running one
-/// take it in.
+/// Starts Kitban once more, as another process would. It ends when the
+/// running one has opened its window.
 fn launch_again(cx: &mut TestAppContext, folder: &Path) -> Launch {
     // The running Kitban hears of it on a thread of its own, which the test
     // scheduler would otherwise take for a mistake.
     cx.executor().allow_parking();
-    let launch = instance::launch(folder, Duration::from_secs(10));
+    let folder = folder.to_owned();
+    let launch = std::thread::spawn(move || instance::launch(&folder, Duration::from_secs(20)));
+    while !launch.is_finished() {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     cx.run_until_parked();
-    launch
+    launch.join().unwrap()
 }
 
 fn close(cx: &mut TestAppContext, window: WindowHandle<Root>) {
@@ -2041,4 +2046,15 @@ fn settings_changed_in_one_window_show_in_the_others(cx: &mut TestAppContext) {
     // Leaving the sample data in one window leaves it in all.
     click(cx, second, "choose");
     assert!(shows(cx, first, "sign-in"));
+}
+
+#[gpui_kit::test]
+fn settings_reach_the_other_windows_without_a_file_to_keep_them(cx: &mut TestAppContext) {
+    let server = stand_in(vec![]);
+    let (session, first) = open_shared(cx, &server, Files::default());
+    let second = another_window(cx, &session);
+    click(cx, first, "sample");
+    drag_column(cx, first, "column-header-Done", "column-Todo");
+    let order = ["Done", "Todo", "In progress", "In review"];
+    assert_eq!(sample_columns(cx, second), order);
 }
