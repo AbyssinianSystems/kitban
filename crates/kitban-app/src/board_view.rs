@@ -11,8 +11,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Div, DragMoveEvent, EventEmitter, ListAlignment, ListState,
-    MouseButton, Pixels, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Window, div, list,
-    px,
+    MouseButton, MouseUpEvent, Pixels, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
+    Window, div, list, px,
 };
 use kitban_core::{
     Card, ColumnKey, ColumnMap, ColumnOrder, ColumnPlacement, Filter, ItemId, Move, Placement,
@@ -37,6 +37,7 @@ const MEASURED_AHEAD: Pixels = px(600.);
 struct DraggedCard {
     id: ItemId,
     title: SharedString,
+    project: SharedString,
     accepted_by: Rc<[ColumnKey]>,
 }
 
@@ -137,6 +138,8 @@ pub struct BoardView {
     handoffs: Handoffs,
     /// The column whose header is held down.
     held: Option<ColumnKey>,
+    /// The card being dragged, so that a column that cannot take it says why.
+    dragged: Option<DraggedCard>,
     /// Whether more projects are on their way.
     loading: bool,
     /// Whether a drop on the hovered card lands below it instead of above.
@@ -159,6 +162,7 @@ impl BoardView {
             accepting: vec![],
             handoffs: Handoffs::default(),
             held: None,
+            dragged: None,
             loading: false,
             drop_below: false,
             drop_after: false,
@@ -297,6 +301,12 @@ impl BoardView {
         }
     }
 
+    fn let_go_of_card(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dragged.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn hold_column(&mut self, held: Option<ColumnKey>, cx: &mut Context<Self>) {
         if self.held != held {
             self.held = held;
@@ -315,7 +325,14 @@ impl BoardView {
         .size_full()
         .pt_1();
 
+        let refusal = self
+            .dragged
+            .as_ref()
+            .filter(|dragged| !dragged.accepted_by.contains(&column.key))
+            .map(|dragged| refusal(&column.name, &dragged.project));
+
         let lane = lane()
+            .relative()
             .id(element_id("column", &column.name))
             .test_support()
             .can_drop(accepted_by(&column.key))
@@ -337,7 +354,9 @@ impl BoardView {
                         }
                     }))
                     .child(cards),
-            );
+            )
+            // Last, so that it is in front of the cards.
+            .children(refusal);
         self.render_slot(column, lane.into_any_element(), cx)
     }
 
@@ -551,6 +570,7 @@ impl BoardView {
         let dragged = DraggedCard {
             id: id.clone(),
             title: item.title.clone().into(),
+            project: project.title.clone().into(),
             accepted_by: self.accepting[project_index].clone(),
         };
 
@@ -568,7 +588,16 @@ impl BoardView {
             .hover(|style| style.bg(theme::ELEVATED).border_color(theme::LINE_STRONG))
             .text_sm()
             .cursor_grab()
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_drag(dragged, {
+                let board = cx.entity();
+                move |dragged, _, _, cx| {
+                    board.update(cx, |board, cx| {
+                        board.dragged = Some(dragged.clone());
+                        cx.notify();
+                    });
+                    cx.new(|_| dragged.clone())
+                }
+            })
             .can_drop(accepted_by(&column.key))
             // Every card hears every move, so only the one under the pointer
             // decides which side the drop lands on.
@@ -651,6 +680,10 @@ impl Render for BoardView {
         div()
             .relative()
             .size_full()
+            // A drop that no column takes changes nothing, so nothing else would
+            // draw the board again.
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::let_go_of_card))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::let_go_of_card))
             .child(
                 h_flex()
                     .id("columns")
@@ -677,6 +710,28 @@ fn slot() -> Div {
         .min_w_0()
         .h_full()
         .px_1()
+}
+
+/// Why `column` will not take the card being dragged, which is from `project`.
+fn refusal(column: &str, project: &str) -> impl IntoElement + use<> {
+    let why = SharedString::from(format!("{project} has no status for this column"));
+    div()
+        .id(element_id("column-refusal", column))
+        .role(Role::Status)
+        .aria_label(why.clone())
+        .test_support()
+        .absolute()
+        .top(px(40.))
+        .left_2()
+        .right_2()
+        .p_3()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(theme::LINE_STRONG)
+        .bg(theme::ELEVATED)
+        .text_sm()
+        .text_color(theme::TEXT_MUTED)
+        .child(why)
 }
 
 /// A column without what is in it.
