@@ -4144,7 +4144,7 @@ dependencies = [
  "dirs 7.0.0",
  "embed-resource",
  "gpui-kit",
- "jiff 0.2.46",
+ "jiff 1.1.1",
  "kitban-core",
  "kitban-github",
  "serde",
@@ -4157,7 +4157,7 @@ dependencies = [
 name = "kitban-core"
 version = "0.1.0"
 dependencies = [
- "jiff 0.2.46",
+ "jiff 1.1.1",
  "serde",
 ]
 
@@ -4166,7 +4166,7 @@ name = "kitban-github"
 version = "0.1.0"
 dependencies = [
  "graphql_client",
- "jiff 0.2.46",
+ "jiff 1.1.1",
  "kitban-core",
  "serde",
  "serde_json",
