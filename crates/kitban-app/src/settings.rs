@@ -28,7 +28,7 @@ pub struct Settings {
     /// Kitban where the old settings went, and sets a file that was started over
     /// apart from one the user mended.
     #[serde(skip_serializing_if = "Option::is_none")]
-    old_settings: Option<OldSettings>,
+    old_settings: Option<SavedOldSettings>,
     /// Fields from a newer Kitban, kept so that saving does not drop them.
     #[serde(flatten)]
     unknown: Map<String, Value>,
@@ -42,6 +42,18 @@ struct OldSettings {
     /// The name of the copy that has them, if the Kitban that saved knew it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     copy: Option<String>,
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
+}
+
+/// What the file says about the settings before it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+enum SavedOldSettings {
+    Known(OldSettings),
+    /// Something from another Kitban, kept because it is no reason to give up
+    /// the other settings.
+    Unknown(Value),
 }
 
 fn now() -> u64 {
@@ -346,12 +358,23 @@ impl SettingsFile {
     /// The copy that `old` names, if that is a name Kitban gives and it is there.
     fn copy_of(&self, old: &OldSettings) -> Option<PathBuf> {
         let name = old.copy.as_deref()?;
-        let number = name.strip_prefix(&name_of(&self.copy_path(1))?)?;
-        if !number.bytes().all(|digit| digit.is_ascii_digit()) {
-            return None;
-        }
         let copy = self.path.with_file_name(name);
-        copy.is_file().then_some(copy)
+        (self.names_copy(name) && copy.is_file()).then_some(copy)
+    }
+
+    /// Whether `name` is one that Kitban gives to copies of this file.
+    fn names_copy(&self, name: &str) -> bool {
+        name_of(&self.copy_path(1))
+            .and_then(|first| name.strip_prefix(&first))
+            .is_some_and(|number| number.bytes().all(|digit| digit.is_ascii_digit()))
+    }
+
+    fn has_copies(&self) -> bool {
+        let entries = self.path.parent().and_then(|folder| folder.read_dir().ok());
+        entries.into_iter().flatten().flatten().any(|entry| {
+            let name = entry.file_name();
+            name.to_str().is_some_and(|name| self.names_copy(name))
+        })
     }
 
     /// Makes `change`, and those in `unsaved` that no newer choice replaced, to
@@ -374,8 +397,12 @@ impl SettingsFile {
             Ok(Some(saved)) => {
                 unsaved.see(saved, &held);
                 if let Some(looked_at) = unsaved.unreadable.take() {
-                    let replaced = saved.old_settings.as_ref();
-                    let replaced = replaced.filter(|old| old.replaced_at >= looked_at);
+                    let replaced = match &saved.old_settings {
+                        Some(SavedOldSettings::Known(old)) if old.replaced_at >= looked_at => {
+                            Some(old)
+                        }
+                        _ => None,
+                    };
                     // Otherwise the user mended the file, and needs no copy.
                     unsaved.backup = replaced
                         .and_then(|old| self.copy_of(old).or_else(|| unsaved.backup.take()));
@@ -397,11 +424,14 @@ impl SettingsFile {
         }
         let mut settings = saved.ok().flatten().unwrap_or_else(|| {
             // Another open Kitban may know of a copy that this one does not.
-            let has_copy = unsaved.backup.is_some() || self.copy_path(1).exists();
+            let has_copy = unsaved.backup.is_some() || self.has_copies();
             Settings {
-                old_settings: has_copy.then(|| OldSettings {
-                    replaced_at: now(),
-                    copy: unsaved.backup.as_deref().and_then(name_of),
+                old_settings: has_copy.then(|| {
+                    SavedOldSettings::Known(OldSettings {
+                        replaced_at: now(),
+                        copy: unsaved.backup.as_deref().and_then(name_of),
+                        unknown: Map::new(),
+                    })
                 }),
                 ..held.clone()
             }
@@ -422,7 +452,8 @@ impl SettingsFile {
         unsaved.changes.clear();
         unsaved.see(&settings, &held);
         unsaved.unreadable = None;
-        Ok(unsaved.backup.take())
+        // The user may have deleted it since.
+        Ok(unsaved.backup.take().filter(|backup| backup.is_file()))
     }
 
     fn save(&self, settings: &Settings) -> io::Result<()> {
@@ -989,6 +1020,64 @@ mod tests {
                 .unwrap();
             let expected = named.then(|| folder.path().join(COPY));
             assert_eq!(found, expected, "{later} {name}");
+        }
+    }
+
+    #[test]
+    fn an_unexpected_note_on_the_old_settings_is_kept_with_the_rest() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        let file = SettingsFile::new(&path);
+        for note in [
+            serde_json::json!("settings.json.bad"),
+            serde_json::json!({"copy": "settings.json.bad"}),
+            serde_json::json!({"replaced_at": 1.5}),
+            serde_json::json!({"replaced_at": 1, "reason": "from a newer Kitban"}),
+        ] {
+            let text = serde_json::json!({"columns": {"Ready": "Todo"}, "old_settings": note});
+            fs::write(&path, text.to_string()).unwrap();
+            let mut unsaved = UnsavedChanges::new(file.load().unwrap());
+            let icons = SettingChange::Icons(IconSet::Color);
+            let backup = file.change(icons, &mut unsaved, Settings::default());
+            assert_eq!(backup.unwrap(), None);
+            assert_eq!(file.load().unwrap().columns().column("Ready"), "Todo");
+            let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["old_settings"], note);
+        }
+    }
+
+    #[test]
+    fn a_copy_is_named_only_while_it_is_there() {
+        for deleted in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("settings.json");
+            let file = SettingsFile::new(&path);
+            let icons = || SettingChange::Icons(IconSet::Color);
+            let earlier = folder.path().join("settings.json.bad");
+            fs::write(&earlier, "{ earlier").unwrap();
+            fs::write(&path, "{ oops").unwrap();
+            let mut unsaved = UnsavedChanges::after_unreadable(file.load().unwrap_err());
+            // A folder where a save writes its draft makes the save fail.
+            let draft = folder.path().join("settings.json.new");
+            fs::create_dir(&draft).unwrap();
+            file.change(icons(), &mut unsaved, Settings::default())
+                .unwrap_err();
+            fs::remove_dir(&draft).unwrap();
+            fs::remove_file(&path).unwrap();
+            fs::remove_file(&earlier).unwrap();
+
+            // Another Kitban, which never saw the old settings, saves first.
+            let mut other = UnsavedChanges::new(file.load().unwrap());
+            file.change(icons(), &mut other, Settings::default())
+                .unwrap();
+            let copy = folder.path().join("settings.json.bad2");
+            if deleted {
+                fs::remove_file(&copy).unwrap();
+            }
+            let found = file
+                .change(icons(), &mut unsaved, Settings::default())
+                .unwrap();
+            assert_eq!(found, (!deleted).then_some(copy));
         }
     }
 
