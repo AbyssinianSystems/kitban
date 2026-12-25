@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,14 +32,11 @@ use crate::sample::sample_workspace;
 use crate::settings::{SettingChange, Settings, SettingsFile, UnsavedChanges};
 use crate::shared_token::SharedToken;
 use crate::shell::{Progress, Shell, ShellEvent, Source};
+use crate::sign_in_store::{CREDENTIAL, SignInStore, SystemStore};
 use crate::theme;
 use crate::title_bar::{lockup, title_bar};
 
 mod handoff;
-
-/// Where the sign-in is kept in the system's credential store. Not GitHub's own
-/// address, so it cannot collide with what Git or other tools store.
-const CREDENTIAL: &str = "https://github.com/AbyssinianSystems/kitban";
 
 /// How many projects load at the same time.
 const LOADERS: usize = 6;
@@ -116,6 +114,14 @@ pub struct Session {
     /// Takes over and stores each refreshed token, whatever becomes of the call
     /// that refreshed it.
     saver: Task<()>,
+    /// Where the sign-in is kept for the next launch.
+    sign_in_store: Rc<dyn SignInStore>,
+    /// The newest write or removal of the sign-in the store was asked for. It
+    /// waits for the one before, so that two never reach the store at once or
+    /// out of order. Signing out does not cancel it.
+    storing_sign_in: Option<Task<()>>,
+    /// Why the store still has a sign-in that it was asked to remove.
+    kept_sign_in: Option<SharedString>,
     stage: Stage,
     chosen: Vec<ProjectSummary>,
     /// The chosen projects as GitHub last had them, kept on screen while they
@@ -205,6 +211,9 @@ impl Session {
             sign_outs: 0,
             shared_token: None,
             saver: Task::ready(()),
+            sign_in_store: Rc::new(SystemStore),
+            storing_sign_in: None,
+            kept_sign_in: None,
             stage: Stage::Working("Checking your sign-in"),
             chosen,
             loaded: vec![],
@@ -394,12 +403,72 @@ impl Session {
         });
     }
 
+    /// Keeps the sign-in somewhere else, which tests use for a stand-in.
+    pub fn use_sign_in_store(&mut self, store: Rc<dyn SignInStore>) {
+        self.sign_in_store = store;
+    }
+
     /// Remembers a token for the next run.
-    fn store(&self, token: &Token, cx: &mut Context<Self>) {
+    fn store(&mut self, token: &Token, cx: &mut Context<Self>) {
         if let Ok(secret) = serde_json::to_vec(token) {
+            self.store_sign_in(Some(secret), cx);
+        }
+    }
+
+    /// Asks the store to keep `secret`, or no sign-in at all, after everything
+    /// it was asked before.
+    fn store_sign_in(&mut self, secret: Option<Vec<u8>>, cx: &mut Context<Self>) {
+        let before = self.storing_sign_in.take();
+        self.storing_sign_in = Some(cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let asked = this.update(cx, |this, cx| {
+                let store = this.sign_in_store.clone();
+                match &secret {
+                    Some(secret) => store.write(secret, cx),
+                    None => store.delete(cx),
+                }
+            });
+            let Ok(asked) = asked else {
+                return;
+            };
+            let answer = asked.await;
+            this.update(cx, |this, cx| {
+                this.finish_storing_sign_in(secret.is_none(), answer, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn finish_storing_sign_in(
+        &mut self,
+        removal: bool,
+        answer: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.kept_sign_in = match answer {
+            // The store has what it was last asked for, so nothing is left over.
+            Ok(()) => None,
+            Err(why) if removal => Some(
+                format!(
+                    "Your sign-in could not be removed from your system's credential store, so \
+                     Kitban may be signed in when it next opens: {why}"
+                )
+                .into(),
+            ),
             // Without a credential store the sign-in lasts until Kitban closes.
-            cx.write_credentials(CREDENTIAL, "kitban", &secret)
-                .detach_and_log_err(cx);
+            Err(_) => return,
+        };
+        cx.notify();
+    }
+
+    /// What the sign-in screen has to say: why it shows, and a sign-in the
+    /// store kept.
+    fn sign_in_problem(&self, reason: Option<&SharedString>) -> Option<SharedString> {
+        match (reason, &self.kept_sign_in) {
+            (Some(reason), Some(kept)) => Some(format!("{reason} {kept}").into()),
+            (reason, kept) => reason.or(kept.as_ref()).cloned(),
         }
     }
 
@@ -456,7 +525,7 @@ impl Session {
 
     /// Goes back to the sign-in screen. The chosen projects stay chosen.
     fn end_sign_in(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
-        cx.delete_credentials(CREDENTIAL).detach_and_log_err(cx);
+        self.store_sign_in(None, cx);
         self.leave(reason, cx);
     }
 
@@ -1485,8 +1554,9 @@ impl Session {
             // Every window has its shell before these stages show.
             Stage::Open | Stage::Sample => working("Opening"),
             Stage::Working(what) => working(what),
-            Stage::SignedOut(error) => {
-                beside_the_cat(self.render_signed_out(error.as_ref(), cx), window)
+            Stage::SignedOut(reason) => {
+                let problem = self.sign_in_problem(reason.as_ref());
+                beside_the_cat(self.render_signed_out(problem.as_ref(), cx), window)
             }
             Stage::Approving(code, access) => {
                 beside_the_cat(self.render_approving(code, *access, cx), window)
