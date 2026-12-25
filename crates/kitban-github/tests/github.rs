@@ -300,6 +300,7 @@ fn page(next: Option<&str>, nodes: Vec<Value>) -> Value {
             "options": [{"id": "s1", "name": "Todo"}, {"id": "s2", "name": "Done"}],
         },
         "items": {
+            "totalCount": nodes.len(),
             "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
             "nodes": nodes,
         },
@@ -450,6 +451,37 @@ fn an_item_on_two_pages_loads_once_as_the_later_page_has_it() {
         .collect();
     assert_eq!(items, [("i2", "s1"), ("i3", "s1"), ("i1", "s2")]);
     assert_eq!(loaded.hidden_items, 1);
+}
+
+#[test]
+fn an_item_that_moves_to_an_earlier_page_while_loading_is_said_to_be_missing() {
+    // How many items GitHub says there are with each page, and whether one of
+    // them may be on neither.
+    let cases = [
+        ([3, 3], false),
+        ([4, 4], true),
+        // One was added at the top after the first page.
+        ([3, 4], true),
+        // One that the first page has was deleted after it.
+        ([4, 3], true),
+    ];
+    for (totals, may_miss_items) in cases {
+        let mut first = page(
+            Some("next-page"),
+            vec![hidden_item("i1"), hidden_item("i2")],
+        );
+        let mut second = page(None, vec![hidden_item("i3")]);
+        first["data"]["node"]["items"]["totalCount"] = json!(totals[0]);
+        second["data"]["node"]["items"]["totalCount"] = json!(totals[1]);
+        let server = stand_in(vec![(200, "", first), (200, "", second)]);
+        let loaded = server
+            .github
+            .load_project(&token(), &ProjectId("P1".into()))
+            .unwrap();
+        assert!(server.request(0).contains("totalCount"));
+        assert_eq!(loaded.may_miss_items, may_miss_items, "{totals:?}");
+        assert_eq!(loaded.hidden_items, 3);
+    }
 }
 
 #[test]

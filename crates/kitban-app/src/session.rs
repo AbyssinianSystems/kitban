@@ -1050,9 +1050,15 @@ impl Session {
             column_order: self.column_order.clone(),
             ..Workspace::default()
         };
+        let mut failed = self.failed.clone();
+        let doubtful = self.loaded.iter().filter(|loaded| loaded.may_miss_items);
+        failed.extend(doubtful.map(|loaded| {
+            let title = &loaded.project.title;
+            format!("{title} changed while it loaded, so some cards may be missing.").into()
+        }));
         let progress = Progress {
             loading: self.loading.len(),
-            failed: self.failed.clone(),
+            failed,
             hidden_items: self.loaded.iter().map(|loaded| loaded.hidden_items).sum(),
             incomplete_items: self
                 .loaded
