@@ -1049,6 +1049,145 @@ fn signing_out_says_when_a_leftover_draft_stays(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_second_open_copy_keeps_no_projects_after_a_sign_out_in_the_first(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kitban/projects.json");
+    let files = Files {
+        projects: Some(ProjectsFile::new(&path)),
+        ..Files::default()
+    };
+    let server = stand_in(vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-1"})),
+        (200, "", projects()),
+        (200, "", project()),
+        // The second copy loads the project.
+        (200, "", project()),
+        (200, "", projects()),
+        // It signs in again.
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-2"})),
+        (200, "", projects()),
+        (200, "", project()),
+    ]);
+    let first = open_with(cx, &server, files.clone());
+    sign_in(cx, first);
+    click(cx, first, "project-P1");
+    click(cx, first, "open-projects");
+    assert!(shows(cx, first, "card-draft"));
+
+    // As a copy that was open and signed in all along.
+    let token = serde_json::from_value(json!({
+        "access_token": "token-1",
+        "refresh_token": null,
+        "expires_at": null,
+        "private_items": false,
+    }))
+    .unwrap();
+    let github = server.github.clone();
+    let second = cx.open_window(size(px(1280.), px(720.)), |window, cx| {
+        let session = cx.new(|cx| {
+            let mut session = Session::new(github, files, date(2027, 3, 10), cx);
+            session.resume(token, cx);
+            session
+        });
+        Root::new(session, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(shows(cx, second, "card-draft"));
+    assert!(path.exists());
+
+    click(cx, first, "choose");
+    click(cx, first, "sign-out");
+    assert!(!path.exists());
+    assert!(!shows(cx, first, "sign-in-problem"));
+
+    // The second copy still has the projects, and a refresh would keep them.
+    assert!(shows(cx, second, "card-draft"));
+    let asked = server.count();
+    click(cx, second, "refresh");
+    assert_eq!(server.count(), asked, "loads nothing more for that account");
+    assert!(!path.exists());
+    assert!(!folder.path().join("kitban/projects.json.new").exists());
+    assert!(!shows(cx, second, "card-draft"));
+    assert_eq!(
+        label(cx, second, "sign-in-problem"),
+        "You signed out in another copy of Kitban, so this one is signed out too."
+    );
+
+    // Signing in there again is a new sign-in, which keeps its projects.
+    sign_in(cx, second);
+    click(cx, second, "project-P1");
+    click(cx, second, "open-projects");
+    assert!(shows(cx, second, "card-draft"));
+    let kept = std::fs::read_to_string(&path).unwrap();
+    assert!(kept.contains("P1"), "{kept}");
+}
+
+#[gpui_kit::test]
+fn more_access_in_a_second_copy_keeps_no_projects_after_a_sign_out(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kitban/projects.json");
+    let files = Files {
+        projects: Some(ProjectsFile::new(&path)),
+        ..Files::default()
+    };
+    let server = stand_in(vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-1"})),
+        (200, "", projects()),
+        (200, "", project()),
+        // The second copy loads the project.
+        (200, "", project()),
+        (200, "", projects()),
+        // It asks for more access, and GitHub gives it.
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-2"})),
+    ]);
+    let first = open_with(cx, &server, files.clone());
+    sign_in(cx, first);
+    click(cx, first, "project-P1");
+    click(cx, first, "open-projects");
+    assert!(shows(cx, first, "card-draft"));
+
+    let token = serde_json::from_value(json!({
+        "access_token": "token-1",
+        "refresh_token": null,
+        "expires_at": null,
+        "private_items": false,
+    }))
+    .unwrap();
+    let github = server.github.clone();
+    let second = cx.open_window(size(px(1280.), px(720.)), |window, cx| {
+        let session = cx.new(|cx| {
+            let mut session = Session::new(github, files, date(2027, 3, 10), cx);
+            session.resume(token, cx);
+            session
+        });
+        Root::new(session, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(shows(cx, second, "card-draft"));
+
+    click(cx, first, "choose");
+    click(cx, first, "sign-out");
+    assert!(!path.exists());
+
+    click(cx, second, "show-private");
+    assert!(shows(cx, second, "open-github"));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(server.count(), 8, "GitHub gave the access");
+    assert_eq!(
+        label(cx, second, "sign-in-problem"),
+        "You signed out in another copy of Kitban, so this one is signed out too."
+    );
+    assert!(!shows(cx, second, "card-draft"));
+    assert!(!path.exists());
+    assert!(!folder.path().join("kitban/projects.json.new").exists());
+}
+
+#[gpui_kit::test]
 fn signing_in_again_reopens_the_chosen_projects(cx: &mut TestAppContext) {
     let server = stand_in(vec![
         (200, "", code()),
