@@ -1,9 +1,9 @@
-use graphql_client::GraphQLQuery;
+use graphql_client::{GraphQLQuery, PathFragment};
 use jiff::{Timestamp, civil::Date};
 use kitban_core::{Item, ItemId, ItemKind, Project, ProjectId, Status, StatusId};
 use serde::{Deserialize, Serialize};
 
-use crate::client::Answer;
+use crate::client::{Answer, QueryError, messages};
 use crate::dates::ItemDates;
 use crate::{Error, GitHub, Result, Token};
 
@@ -59,8 +59,9 @@ pub struct LoadedProject {
 
 impl GitHub {
     pub fn list_projects(&self, token: &Token) -> Result<ProjectList> {
-        let Answer { data, mut warnings } =
+        let Answer { data, errors } =
             self.query::<ListProjects>(token, list_projects::Variables)?;
+        let mut warnings = messages(errors);
         let viewer = data.viewer;
         let mut truncated = viewer.projects_v2.page_info.has_next_page
             || viewer.organizations.page_info.has_next_page;
@@ -121,14 +122,20 @@ impl GitHub {
                 id: id.0.clone(),
                 after,
             };
-            let Answer { data, warnings } = self.query::<LoadProject>(token, variables)?;
+            let Answer { data, errors } = self.query::<LoadProject>(token, variables)?;
             let Some(load_project::LoadProjectNode::ProjectV2(page)) = data.node else {
-                return Err(Error::Refused(if warnings.is_empty() {
+                return Err(Error::Refused(if errors.is_empty() {
                     "the project is gone or not visible".into()
                 } else {
-                    warnings.join("; ")
+                    messages(errors).join("; ")
                 }));
             };
+            // Showing a page GitHub could not finish would drop cards, or their
+            // status and dates, unsaid.
+            let failures = messages(errors.into_iter().filter(|error| !withholds_item(error)));
+            if !failures.is_empty() {
+                return Err(Error::Refused(failures.join("; ")));
+            }
             project.title = page.title;
             if let Some(
                 load_project::LoadProjectNodeOnProjectV2Field::ProjectV2SingleSelectField(field),
@@ -144,21 +151,9 @@ impl GitHub {
                     })
                     .collect();
             }
-            if page.items.nodes.is_none() && !warnings.is_empty() {
-                // The whole list left out next to an error is no empty project.
-                return Err(Error::Refused(warnings.join("; ")));
-            }
             for node in page.items.nodes.into_iter().flatten() {
-                match node.map(item) {
-                    Some(Some(item)) => project.items.push(item),
-                    // GitHub withholds the content of an item on purpose, and
-                    // says so with an error too, so that is not a failure.
-                    Some(None) => hidden_items += 1,
-                    // A whole item left out next to an error is a page GitHub
-                    // could not finish. Showing it would drop cards unsaid.
-                    None if !warnings.is_empty() => {
-                        return Err(Error::Refused(warnings.join("; ")));
-                    }
+                match node.and_then(item) {
+                    Some(item) => project.items.push(item),
                     None => hidden_items += 1,
                 }
             }
@@ -197,6 +192,24 @@ impl GitHub {
             Some(Content::DraftIssue) | None => None,
         })
     }
+}
+
+/// Whether an error says that this sign-in may not see an item or what is in it.
+/// GitHub does that on purpose, so it is no failure. Any other error is one,
+/// also when it is about an item's status or field values.
+fn withholds_item(error: &QueryError) -> bool {
+    use PathFragment::{Index, Key};
+
+    let on_purpose = matches!(error.kind.as_deref(), Some("FORBIDDEN" | "NOT_FOUND"));
+    let Some([Key(node), Key(items), Key(nodes), Index(_), rest @ ..]) = error.path.as_deref()
+    else {
+        return false;
+    };
+    on_purpose
+        && [node, items, nodes] == ["node", "items", "nodes"]
+        && rest
+            .first()
+            .is_none_or(|part| matches!(part, Key(part) if part == "content"))
 }
 
 /// Converts an item, or returns `None` for one whose content GitHub withheld.

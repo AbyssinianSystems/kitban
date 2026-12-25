@@ -2,7 +2,7 @@ use graphql_client::GraphQLQuery;
 use kitban_core::{Move, StatusChange};
 use serde::Serialize;
 
-use crate::client::Answer;
+use crate::client::{Answer, messages};
 use crate::{Error, GitHub, Result, Token};
 
 #[derive(GraphQLQuery)]
@@ -81,11 +81,11 @@ impl GitHub {
         Q: GraphQLQuery,
         Q::Variables: Serialize,
     {
-        let Answer { warnings, .. } = self.query::<Q>(token, variables)?;
-        if warnings.is_empty() {
+        let Answer { errors, .. } = self.query::<Q>(token, variables)?;
+        if errors.is_empty() {
             Ok(())
         } else {
-            Err(Error::Refused(warnings.join("; ")))
+            Err(Error::Refused(messages(errors).join("; ")))
         }
     }
 }

@@ -1632,15 +1632,29 @@ fn a_moved_column_stays_in_place_after_a_refresh(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_refresh_github_only_half_answers_keeps_the_cards_and_says_so(cx: &mut TestAppContext) {
-    let mut partial = plan(&[("a", "todo")]);
-    partial["data"]["node"]["items"]["nodes"] = json!([null, null]);
-    partial["errors"] = json!([{"message": "Something went wrong while executing your query."}]);
-    let (server, window) = open_plan(cx, MAY_MOVE, vec![(200, "", partial)]);
+    let nulls: [&[&str]; 4] = [
+        &["/items/nodes/0", "/items/nodes/1"],
+        &["/items/nodes/0/status", "/items/nodes/0/fieldValues/nodes"],
+        &["/items/nodes/0/content"],
+        &["/field"],
+    ];
+    let answers = nulls.iter().enumerate().map(|(index, nulls)| {
+        let mut partial = before();
+        for null in *nulls {
+            let part = partial.pointer_mut(&format!("/data/node{null}"));
+            *part.unwrap() = Value::Null;
+        }
+        partial["errors"] = json!([{"message": format!("Something went wrong {index}")}]);
+        (200, "", partial)
+    });
+    let (server, window) = open_plan(cx, MAY_MOVE, answers.collect());
 
-    click(cx, window, "refresh");
-    assert_eq!(server.count(), 5);
-    assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
-    assert!(problems(cx, window).contains("Something went wrong"));
+    for index in 0..nulls.len() {
+        click(cx, window, "refresh");
+        assert_eq!(server.count(), 5 + index);
+        assert_eq!(board(cx, window), ["Todo: a b", "Done: c"]);
+        assert!(problems(cx, window).contains(&format!("Something went wrong {index}")));
+    }
 }
 
 #[gpui_kit::test]
