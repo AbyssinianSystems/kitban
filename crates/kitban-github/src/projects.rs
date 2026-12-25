@@ -127,6 +127,7 @@ impl GitHub {
         let mut status_field = None;
         let mut nodes = vec![];
         let mut after = None;
+        let mut asked = HashSet::new();
         let mut pages = 0;
         let mut total = 0;
         loop {
@@ -181,12 +182,18 @@ impl GitHub {
             if !info.has_next_page {
                 break;
             }
-            if info.end_cursor.is_none() {
+            let Some(next) = info.end_cursor else {
                 return Err(Error::Unexpected(
                     "the project has more items, but not where they start".into(),
                 ));
+            };
+            // Asking for a page a second time could go on forever.
+            if !asked.insert(next.clone()) {
+                return Err(Error::Unexpected(
+                    "the project has more items, but the next page is one it already sent".into(),
+                ));
             }
-            after = info.end_cursor;
+            after = Some(next);
         }
 
         // An item that moves down while the pages load is on two of them. The

@@ -423,6 +423,29 @@ fn a_page_that_does_not_say_where_the_next_one_starts_fails_the_load() {
 }
 
 #[test]
+fn a_page_that_leads_back_to_one_already_loaded_fails_the_load() {
+    // The next page each answer names: the one just asked for, or an earlier one.
+    for cursors in [vec!["a", "a"], vec!["a", "b", "a"]] {
+        let answers = cursors
+            .iter()
+            .map(|next| (200, "", page(Some(next), vec![hidden_item("i1")])))
+            .collect();
+        let server = stand_in(answers);
+
+        let error = server
+            .github
+            .load_project(&token(), &ProjectId("P1".into()))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "GitHub sent an answer Kitban does not understand: \
+             the project has more items, but the next page is one it already sent",
+            "{cursors:?}"
+        );
+    }
+}
+
+#[test]
 fn an_item_on_two_pages_loads_once_as_the_later_page_has_it() {
     let draft = |id: &str, status: &str| {
         json!({
