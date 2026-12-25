@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -15,8 +16,8 @@ use gpui_kit::{
     px,
 };
 use kitban_core::{
-    Card, ColumnKey, ColumnMap, ColumnOrder, ColumnPlacement, Filter, ItemId, Move, Placement,
-    Workspace,
+    Card, ColumnKey, ColumnMap, ColumnOrder, ColumnPlacement, Filter, ItemId, ItemKind, Move,
+    Placement, Workspace,
 };
 
 use crate::card_parts::{Chip, Phase, assignees, closed_mark, days, number, sent_mark};
@@ -524,6 +525,8 @@ impl BoardView {
                 .text_color(theme::TEXT_MUTED)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SendToClaude(id.clone()))))
         });
+        let kind = kind_name(item.kind, item.closed);
+        let kind_id = element_id("kind", &id.0);
         let footer = closed
             || sent.is_some()
             || labels.is_some()
@@ -600,7 +603,19 @@ impl BoardView {
                     .gap(px(6.))
                     .text_xs()
                     .text_color(theme::TEXT_MUTED)
-                    .child(KindIcon(item.kind))
+                    .child(
+                        div()
+                            .id(kind_id)
+                            .test_support()
+                            .flex_none()
+                            .child(KindIcon(item.kind))
+                            .tooltip(move |window, cx| {
+                                Tooltip::element(move |_, _| {
+                                    div().id(kind).test_support().child(kind)
+                                })
+                                .build(window, cx)
+                            }),
+                    )
                     .child(div().flex_1().min_w_0().truncate().child(source))
                     .children(number(&card))
                     .children(send),
@@ -704,6 +719,17 @@ fn ghost_card() -> Div {
         .child(line(0.4))
         .child(line(0.85))
         .child(line(0.3))
+}
+
+/// What a card's icon stands for, in words.
+fn kind_name(kind: ItemKind, closed: bool) -> &'static str {
+    match (kind, closed) {
+        (ItemKind::Draft, _) => "Draft",
+        (ItemKind::Issue, false) => "Open issue",
+        (ItemKind::Issue, true) => "Closed issue",
+        (ItemKind::PullRequest, false) => "Open pull request",
+        (ItemKind::PullRequest, true) => "Closed pull request",
+    }
 }
 
 fn element_id(prefix: &str, id: &str) -> SharedString {
