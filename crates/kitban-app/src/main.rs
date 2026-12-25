@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use gpui_kit::{AppContext, TaskExt};
 use jiff::Zoned;
 use kitban_app::instance::{self, Launch};
-use kitban_app::{Assets, Files, Session, SessionWindow, theme};
+use kitban_app::{Assets, Elsewhere, Files, Session, SessionWindow, theme};
 use kitban_github::GitHub;
 
 /// Kitban's OAuth App on GitHub. Public by design: device sign-in has no secret.
@@ -18,6 +18,9 @@ fn main() -> ExitCode {
     let launch = folder.map(|folder| instance::launch(&folder, instance::PATIENCE));
     let running = match launch {
         Some(Launch::Handed) => return ExitCode::SUCCESS,
+        // The window is on a desktop the user is not at, so this launch says so
+        // where they are.
+        Some(Launch::HandedElsewhere(place)) => return tell_elsewhere(&place),
         Some(Launch::NoAnswer) => {
             eprintln!("Kitban is already running, but it did not answer. Close it and try again.");
             return ExitCode::FAILURE;
@@ -38,5 +41,17 @@ fn main() -> ExitCode {
         }
     });
     drop(running);
+    ExitCode::SUCCESS
+}
+
+/// Shows where the window of this launch opened, until the notice is closed.
+fn tell_elsewhere(place: &str) -> ExitCode {
+    eprintln!("{}", Elsewhere::message(place));
+    let place = place.to_owned();
+    gpui_kit::application().with_assets(Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        theme::install(cx);
+        Elsewhere::open(&place, cx).detach_and_log_err(cx);
+    });
     ExitCode::SUCCESS
 }

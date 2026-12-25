@@ -5,6 +5,10 @@
 //! that crashed holds nothing. It listens on this computer only, and writes
 //! where beside the lock, with a key that a launch has to repeat. A launch is
 //! told "ok" once its window is open, and tries again until then.
+//!
+//! A user can be signed in to the computer more than once, for example over
+//! remote desktop beside its own screen. The window then opens where Kitban
+//! runs, and the launch learns that it is not where it was started.
 
 use std::fs::{self, File, TryLockError};
 use std::hash::{BuildHasher, RandomState};
@@ -32,15 +36,20 @@ const WINDOW_WAIT: Duration = Duration::from_secs(4);
 const WINDOW_WAIT: Duration = Duration::from_millis(300);
 
 const LOCK: &str = "kitban.lock";
-/// Holds the port the running Kitban listens on, and its key.
+/// Holds the port the running Kitban listens on, its key, and the desktop it
+/// shows its windows on, a line each. The last is empty or missing where
+/// Kitban cannot tell.
 const ADDRESS: &str = "kitban.running";
 
 /// What a launch found.
 pub enum Launch {
     /// No Kitban was running, so this one is it.
     First(Running),
-    /// The running Kitban opens a window. This launch is done.
+    /// The running Kitban opened a window. This launch is done.
     Handed,
+    /// The running Kitban opened a window, but on another desktop of this
+    /// user, which this names. The user does not see it from here.
+    HandedElsewhere(String),
     /// Kitban is running and did not answer in time.
     NoAnswer,
     /// Nothing tells whether Kitban is running, for example on a folder that
@@ -108,9 +117,59 @@ pub fn folder_for_user() -> Option<PathBuf> {
     Some(folder.join("kitban"))
 }
 
+/// The desktop this Kitban shows its windows on, by a name its user can read.
+/// A user has more than one when signed in to the computer more than once.
+/// Nothing where Kitban cannot tell.
+pub fn desktop() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+        let mut session = 0;
+        // SAFETY: `session` is a place for the one number this writes, and
+        // lives until the call returns.
+        let found = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
+        (found != 0).then(|| format!("Windows session {session}"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let set = |name| std::env::var(name).ok();
+        display(set("WAYLAND_DISPLAY").as_deref(), set("DISPLAY").as_deref())
+    }
+    // A user of a Mac has one desktop.
+    #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+    None
+}
+
+/// Names the display a window opens on from what the environment says, the
+/// way the window library chooses: Wayland where there is one, X otherwise.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn display(wayland: Option<&str>, x: Option<&str>) -> Option<String> {
+    fn set(name: Option<&str>) -> Option<&str> {
+        name.map(str::trim).filter(|name| !name.is_empty())
+    }
+    if let Some(wayland) = set(wayland) {
+        return Some(format!("Wayland display {wayland}"));
+    }
+    let x = set(x)?;
+    // ":0" and ":0.0" are one display. The end only picks a screen of it.
+    let display = match x.rsplit_once(':') {
+        Some((host, number)) => {
+            let number = number.split('.').next().unwrap_or(number);
+            format!("{host}:{number}")
+        }
+        None => x.to_string(),
+    };
+    Some(format!("X display {display}"))
+}
+
 /// Becomes the running Kitban for `folder`, or asks the one that is for a
 /// window. Waits up to `patience` for that one to answer.
 pub fn launch(folder: &Path, patience: Duration) -> Launch {
+    launch_from(folder, patience, desktop().as_deref())
+}
+
+/// As [`launch`], from `desktop`, as [`desktop`] names it.
+pub fn launch_from(folder: &Path, patience: Duration, desktop: Option<&str>) -> Launch {
     let Ok(lock) = open_lock(folder) else {
         return Launch::Unknown;
     };
@@ -118,7 +177,7 @@ pub fn launch(folder: &Path, patience: Duration) -> Launch {
     loop {
         match lock.try_lock() {
             Ok(()) => {
-                return match listen(folder) {
+                return match listen(folder, desktop) {
                     Ok((launches, address)) => Launch::First(Running {
                         _lock: lock,
                         launches,
@@ -129,8 +188,14 @@ pub fn launch(folder: &Path, patience: Duration) -> Launch {
                 };
             }
             Err(TryLockError::WouldBlock) => {
-                if ask(folder).is_ok() {
-                    return Launch::Handed;
+                if let Ok(there) = ask(folder) {
+                    return match (there, desktop) {
+                        // Where either cannot tell, it is taken for the same.
+                        (Some(there), Some(here)) if there != here => {
+                            Launch::HandedElsewhere(there)
+                        }
+                        _ => Launch::Handed,
+                    };
                 }
                 if Instant::now() >= give_up {
                     return Launch::NoAnswer;
@@ -153,11 +218,14 @@ fn open_lock(folder: &Path) -> io::Result<File> {
 }
 
 /// Starts answering later launches. The caller holds the lock.
-fn listen(folder: &Path) -> io::Result<(Receiver<Request>, SocketAddr)> {
+fn listen(folder: &Path, desktop: Option<&str>) -> io::Result<(Receiver<Request>, SocketAddr)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let address = listener.local_addr()?;
     let key = new_key();
-    write_address(folder, &format!("{}\n{key}\n", address.port()))?;
+    // A name of more than one line would not be read back as it is.
+    let desktop = desktop.filter(|name| !name.contains(['\n', '\r']));
+    let desktop = desktop.unwrap_or_default();
+    write_address(folder, &format!("{}\n{key}\n{desktop}\n", address.port()))?;
     let (sender, launches) = async_channel::unbounded();
     thread::Builder::new()
         .name("kitban-launches".into())
@@ -232,8 +300,9 @@ fn answer(stream: TcpStream, key: &str, launches: &Sender<Request>) -> io::Resul
     (&stream).write_all(b"ok\n")
 }
 
-/// Asks the running Kitban for a window, and waits until it is open.
-fn ask(folder: &Path) -> io::Result<()> {
+/// Asks the running Kitban for a window, and waits until it is open. Returns
+/// the desktop that Kitban is on, if it told.
+fn ask(folder: &Path) -> io::Result<Option<String>> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let address = fs::read_to_string(folder.join(ADDRESS))?;
     let mut lines = address.lines();
@@ -242,6 +311,7 @@ fn ask(folder: &Path) -> io::Result<()> {
         .and_then(|port| port.parse().ok())
         .ok_or_else(invalid)?;
     let key = lines.next().ok_or_else(invalid)?;
+    let desktop = lines.next().filter(|name| !name.is_empty());
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, ANSWER_WAIT)?;
     stream.set_write_timeout(Some(ANSWER_WAIT))?;
@@ -250,7 +320,7 @@ fn ask(folder: &Path) -> io::Result<()> {
     if read_line(&stream, 3, WINDOW_WAIT * 2 + ANSWER_WAIT)? != "ok" {
         return Err(invalid());
     }
-    Ok(())
+    Ok(desktop.map(str::to_string))
 }
 
 /// Reads a line of at most `limit` bytes, without its end. All of it has to
@@ -419,6 +489,86 @@ mod tests {
             launch(&file.join("kitban"), SHORT),
             Launch::Unknown
         ));
+    }
+
+    fn first_on(folder: &Path, desktop: Option<&str>) -> Running {
+        match launch_from(folder, SHORT, desktop) {
+            Launch::First(running) => running,
+            _ => panic!("Kitban was not running"),
+        }
+    }
+
+    #[test]
+    fn a_launch_from_another_desktop_learns_where_its_window_opened() {
+        let folder = tempfile::tempdir().unwrap();
+        let running = first_on(folder.path(), Some("X display :0"));
+        let windows = open_windows(&running, 2);
+
+        let remote = launch_from(folder.path(), SHORT, Some("X display localhost:10"));
+        let Launch::HandedElsewhere(there) = remote else {
+            panic!("the launch was not told of the other desktop");
+        };
+        assert_eq!(there, "X display :0");
+        let beside = launch_from(folder.path(), SHORT, Some("X display :0"));
+        assert!(matches!(beside, Launch::Handed));
+        // The window opens either way.
+        assert_eq!(windows.join().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_desktop_that_either_side_cannot_name_is_taken_for_the_same() {
+        let folder = tempfile::tempdir().unwrap();
+        let running = first_on(folder.path(), Some("X display :0"));
+        let windows = open_windows(&running, 1);
+        assert!(matches!(
+            launch_from(folder.path(), SHORT, None),
+            Launch::Handed
+        ));
+        assert_eq!(windows.join().unwrap(), 1);
+        drop(running);
+
+        // A name that would not fit its line is left out.
+        for unnamed in [None, Some("two\nlines")] {
+            let running = first_on(folder.path(), unnamed);
+            let windows = open_windows(&running, 1);
+            let named = launch_from(folder.path(), SHORT, Some("X display :0"));
+            assert!(matches!(named, Launch::Handed));
+            assert_eq!(windows.join().unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn a_kitban_from_before_desktops_were_written_still_opens_a_window() {
+        let folder = tempfile::tempdir().unwrap();
+        let running = first_on(folder.path(), Some("X display :0"));
+        let address = fs::read_to_string(folder.path().join(ADDRESS)).unwrap();
+        let old: Vec<_> = address.lines().take(2).collect();
+        fs::write(folder.path().join(ADDRESS), old.join("\n") + "\n").unwrap();
+        let windows = open_windows(&running, 1);
+
+        let later = launch_from(folder.path(), SHORT, Some("X display localhost:10"));
+        assert!(matches!(later, Launch::Handed));
+        assert_eq!(windows.join().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_display_is_named_as_the_window_library_picks_it() {
+        let named = |wayland, x| display(wayland, x);
+        assert_eq!(named(None, Some(":0")).unwrap(), "X display :0");
+        // The same display, whichever of its screens is asked for.
+        assert_eq!(named(None, Some(":0.0")), named(None, Some(":0")));
+        assert_eq!(
+            named(None, Some("localhost:10.0")).unwrap(),
+            "X display localhost:10"
+        );
+        assert_ne!(named(None, Some(":1")), named(None, Some(":0")));
+        assert_eq!(
+            named(Some("wayland-0"), Some(":0")).unwrap(),
+            "Wayland display wayland-0"
+        );
+        assert_eq!(named(Some(""), Some(":0")).unwrap(), "X display :0");
+        assert_eq!(named(None, None), None);
+        assert_eq!(named(Some(" "), Some("")), None);
     }
 
     #[cfg(unix)]

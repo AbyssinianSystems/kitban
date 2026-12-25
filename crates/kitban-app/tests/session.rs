@@ -17,7 +17,8 @@ use gpui_kit::{
 use jiff::civil::date;
 use kitban_app::instance::{self, Launch};
 use kitban_app::{
-    Claude, Files, OpenProjects, ProjectsFile, RoutineStore, Session, SessionWindow, SettingsFile,
+    Claude, Elsewhere, Files, OpenProjects, ProjectsFile, RoutineStore, Session, SessionWindow,
+    SettingsFile,
 };
 use serde_json::{Value, json};
 use stand_in::{StandIn, stand_in};
@@ -1975,11 +1976,18 @@ fn newest_window(
 /// Starts Kitban once more, as another process would. It ends when the
 /// running one has opened its window.
 fn launch_again(cx: &mut TestAppContext, folder: &Path) -> Launch {
+    launch_again_from(cx, folder, instance::desktop())
+}
+
+/// As `launch_again`, from the desktop of that name.
+fn launch_again_from(cx: &mut TestAppContext, folder: &Path, desktop: Option<String>) -> Launch {
     // The running Kitban hears of it on a thread of its own, which the test
     // scheduler would otherwise take for a mistake.
     cx.executor().allow_parking();
     let folder = folder.to_owned();
-    let launch = std::thread::spawn(move || instance::launch(&folder, Duration::from_secs(20)));
+    let patience = Duration::from_secs(20);
+    let launch =
+        std::thread::spawn(move || instance::launch_from(&folder, patience, desktop.as_deref()));
     while !launch.is_finished() {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(5));
@@ -1992,6 +2000,46 @@ fn close(cx: &mut TestAppContext, window: WindowHandle<Root>) {
     cx.update_window(window.into(), |_, window, _| window.remove_window())
         .unwrap();
     cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_launch_from_another_desktop_is_told_where_its_window_opened(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().join("kitban");
+    let server = stand_in(vec![]);
+    let at_the_computer = Some("X display :0");
+    let Launch::First(running) = instance::launch_from(&folder, Duration::ZERO, at_the_computer)
+    else {
+        panic!("no Kitban runs in a new folder");
+    };
+    let (session, _first) = open_shared(cx, &server, Files::default());
+    cx.update(|cx| SessionWindow::open_for_launches(running.launches(), session.clone(), cx));
+
+    // The window opens where Kitban runs, which is all it can do.
+    let before = cx.windows();
+    let remote = Some("X display localhost:10".to_string());
+    let Launch::HandedElsewhere(place) = launch_again_from(cx, &folder, remote) else {
+        panic!("the launch was not told of the other desktop");
+    };
+    newest_window(cx, &before);
+
+    // The launch shows this where it was started, and ends when it closes.
+    let notice = cx.open_window(size(px(640.), px(420.)), |window, cx| {
+        Root::new(cx.new(|_| Elsewhere::new(&place)), window, cx)
+    });
+    cx.run_until_parked();
+    let said = label(cx, notice, "elsewhere");
+    assert!(said.contains("running for you on X display :0"), "{said}");
+    assert_eq!(said, Elsewhere::message("X display :0"));
+    let open = cx.windows().len();
+    click(cx, notice, "elsewhere-close");
+    assert_eq!(cx.windows().len(), open - 1);
+
+    // A launch beside the running Kitban gets its window and no notice.
+    let before = cx.windows();
+    let beside = launch_again_from(cx, &folder, at_the_computer.map(str::to_string));
+    assert!(matches!(beside, Launch::Handed));
+    newest_window(cx, &before);
 }
 
 #[gpui_kit::test]
