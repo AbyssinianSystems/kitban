@@ -41,6 +41,14 @@ enum Stage {
     Unanswered(SharedString),
 }
 
+/// A send that failed with its dialog closed.
+struct Unsent {
+    item: ItemId,
+    message: SharedString,
+    /// Whether a run may have started all the same.
+    may_have_run: bool,
+}
+
 /// The fields for a routine's trigger.
 struct Fields {
     url: Entity<InputState>,
@@ -62,7 +70,7 @@ pub(super) struct ClaudeSeat {
     /// The number of the last send.
     sends: u64,
     /// What to tell about sends that failed with their dialog closed.
-    unsent: Vec<(ItemId, SharedString)>,
+    unsent: Vec<Unsent>,
 }
 
 impl Shell {
@@ -141,8 +149,11 @@ impl Shell {
                 if waiting.is_some() {
                     self.claude.draft = None;
                 }
-                // It went after all, so what said otherwise is out of date.
-                self.claude.unsent.retain(|(card, _)| *card != item);
+                // What was refused has gone now. A send without an answer may
+                // have started a run too, so that warning stays.
+                self.claude
+                    .unsent
+                    .retain(|unsent| unsent.item != item || unsent.may_have_run);
             }
             (Err(not_sent), Some(draft)) => {
                 draft.stage = if not_sent.may_have_run {
@@ -153,12 +164,16 @@ impl Shell {
             }
             (Err(not_sent), None) => {
                 let what = if not_sent.may_have_run {
-                    "may not have reached Claude"
+                    "may have reached Claude"
                 } else {
                     "was not sent to Claude"
                 };
                 let message = format!("\u{201c}{title}\u{201d} {what}. {}", not_sent.why);
-                self.claude.unsent.push((item, message.into()));
+                self.claude.unsent.push(Unsent {
+                    item,
+                    message: message.into(),
+                    may_have_run: not_sent.may_have_run,
+                });
             }
         }
         cx.notify();
@@ -178,7 +193,7 @@ impl Shell {
             .claude
             .unsent
             .iter()
-            .map(|(_, message)| message.clone())
+            .map(|unsent| unsent.message.clone())
             .collect();
         (!messages.is_empty()).then(|| {
             warning_box()
@@ -521,15 +536,23 @@ mod tests {
             this.finish_draft(1, Err(lost), cx);
             let draft = this.claude.draft.as_ref().unwrap();
             assert!(draft.stage == Stage::Sending(2), "still waiting");
-            assert_eq!(
-                this.claude.unsent[0].1,
-                "\u{201c}Fix it\u{201d} may not have reached Claude. No answer came."
-            );
+            let warning = "\u{201c}Fix it\u{201d} may have reached Claude. No answer came.";
+            assert_eq!(this.claude.unsent[0].message, warning);
 
-            // Once it has gone, the older complaint about the card goes too.
+            // The second going does not undo that the first may have gone too.
             this.finish_draft(2, Ok(()), cx);
             assert!(this.claude.draft.is_none());
-            assert!(this.claude.unsent.is_empty());
+            assert_eq!(this.claude.unsent.len(), 1);
+
+            // A refusal is out of date once the card has gone.
+            send(this, cx);
+            this.close_draft(cx);
+            this.finish_draft(3, Err(NotSent::refused("Refused.")), cx);
+            assert_eq!(this.claude.unsent.len(), 2);
+            send(this, cx);
+            this.finish_draft(4, Ok(()), cx);
+            assert_eq!(this.claude.unsent.len(), 1);
+            assert_eq!(this.claude.unsent[0].message, warning);
         });
     }
 }
