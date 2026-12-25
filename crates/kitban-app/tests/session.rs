@@ -2845,6 +2845,56 @@ fn a_sign_out_that_kitban_closed_on_is_told_and_finished_at_the_next_launch(
 }
 
 #[gpui_kit::test]
+fn a_sign_out_the_next_launch_cannot_learn_of_says_so_until_the_store_answers(
+    cx: &mut TestAppContext,
+) {
+    const UNNOTED: &str = "Your system has not removed your stored sign-in yet.";
+    let folder = tempfile::tempdir().unwrap();
+    let files = with_projects(folder.path());
+    let server = stand_in([one_sign_in("token-1"), one_sign_in("token-2")].concat());
+    let keyring = Keyring::default();
+    let (session, window) = launch_with(cx, &server, &files, &keyring);
+    sign_in(cx, window);
+
+    // Folders in the way of the note and of the count of sign-outs.
+    let note = folder.path().join("kitban/projects.removing-sign-in");
+    let count = folder.path().join("kitban/projects.sign-outs");
+    std::fs::create_dir_all(note.join("in-the-way")).unwrap();
+    std::fs::create_dir_all(count.join("in-the-way")).unwrap();
+    keyring.0.slow.set(true);
+    click(cx, window, "sign-out");
+    let problem = label(cx, window, "sign-in-problem");
+    assert!(problem.contains(UNNOTED), "{problem}");
+    assert!(problem.contains("projects.removing-sign-in: "), "{problem}");
+    assert!(
+        problem.starts_with("Another open copy of Kitban may keep your projects"),
+        "beside the other problems: {problem}"
+    );
+    let second = another_window(cx, &session);
+    assert_eq!(label(cx, second, "sign-in-problem"), problem);
+
+    wait(cx, 5);
+    assert_eq!(keyring.kept(), None);
+    let problem = label(cx, window, "sign-in-problem");
+    assert!(!problem.contains(UNNOTED), "{problem}");
+    assert!(problem.starts_with("Another open copy"), "{problem}");
+
+    // A refusal is an answer too, and says what it means itself.
+    std::fs::remove_dir_all(&count).unwrap();
+    keyring.0.slow.set(false);
+    sign_in(cx, window);
+    keyring.0.slow.set(true);
+    keyring.0.refuses.set(true);
+    click(cx, window, "sign-out");
+    let problem = label(cx, window, "sign-in-problem");
+    assert!(problem.starts_with(UNNOTED), "{problem}");
+    wait(cx, 5);
+    let problem = label(cx, window, "sign-in-problem");
+    assert!(!problem.contains(UNNOTED), "{problem}");
+    assert!(problem.contains("The keyring is locked."), "{problem}");
+}
+
+#[gpui_kit::test]
 fn an_earlier_answer_does_not_hide_a_removal_that_still_waits(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let files = with_projects(folder.path());

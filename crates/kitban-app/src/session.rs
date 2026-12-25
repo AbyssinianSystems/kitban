@@ -131,6 +131,9 @@ pub struct Session {
     /// How many removals of the sign-in the store has not answered. While there
     /// is one, a file says so to the next launch.
     removals: usize,
+    /// Why the next launch cannot learn of those removals from the file. Gone
+    /// once the store has answered them all.
+    unnoted_removal: Option<SharedString>,
     /// Why the store still has a sign-in that it was asked to remove.
     kept_sign_in: Option<SharedString>,
     stage: Stage,
@@ -227,6 +230,7 @@ impl Session {
             sign_in_store: Rc::new(SystemStore),
             storing_sign_in: None,
             removals: 0,
+            unnoted_removal: None,
             kept_sign_in: None,
             stage: Stage::Working("Checking your sign-in"),
             chosen,
@@ -498,12 +502,21 @@ impl Session {
     }
 
     /// Tells the next launch whether the store still has to remove a sign-in.
-    fn note_removals(&self) {
+    fn note_removals(&mut self) {
+        self.unnoted_removal = None;
         let Some(file) = &self.files.projects else {
             return;
         };
-        if let Err(error) = file.set_removing_sign_in(self.removals > 0) {
+        let removing = self.removals > 0;
+        if let Err(error) = file.set_removing_sign_in(removing) {
             eprintln!("The next launch may be wrong about whether you signed out: {error}");
+            self.unnoted_removal = removing.then(|| {
+                format!(
+                    "Your system has not removed your stored sign-in yet. Keep Kitban open until \
+                     this message goes away, or it may be signed in when it next opens: {error}"
+                )
+                .into()
+            });
         }
     }
 
@@ -543,13 +556,16 @@ impl Session {
         cx.notify();
     }
 
-    /// What the sign-in screen has to say: why it shows, and a sign-in the
-    /// store kept.
+    /// What the sign-in screen has to say: why it shows, a sign-in the store
+    /// kept, and a removal the next launch would not know of.
     fn sign_in_problem(&self, reason: Option<&SharedString>) -> Option<SharedString> {
-        match (reason, &self.kept_sign_in) {
-            (Some(reason), Some(kept)) => Some(format!("{reason} {kept}").into()),
-            (reason, kept) => reason.or(kept.as_ref()).cloned(),
-        }
+        let problems: Vec<_> = reason
+            .into_iter()
+            .chain(&self.kept_sign_in)
+            .chain(&self.unnoted_removal)
+            .map(SharedString::as_ref)
+            .collect();
+        (!problems.is_empty()).then(|| problems.join(" ").into())
     }
 
     /// Forgets the account and everything kept from it.
