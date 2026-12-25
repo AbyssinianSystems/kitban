@@ -12,7 +12,8 @@ use gpui_kit::{
     px,
 };
 use kitban_core::{
-    Card, ColumnKey, ColumnOrder, ColumnPlacement, Filter, ItemId, Move, Placement, Workspace,
+    Card, ColumnKey, ColumnMap, ColumnOrder, ColumnPlacement, Filter, ItemId, Move, Placement,
+    Workspace,
 };
 
 use crate::card_parts::{Chip, Phase, assignees, closed_mark, days, number};
@@ -224,6 +225,19 @@ impl BoardView {
 
     pub fn set_column(&mut self, status: &str, column: &str, cx: &mut Context<Self>) {
         self.workspace.columns.set(status, column);
+        self.workspace.prune_filter();
+        self.arrange();
+        cx.notify();
+    }
+
+    pub(crate) fn set_columns(
+        &mut self,
+        columns: ColumnMap,
+        order: ColumnOrder,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.columns = columns;
+        self.workspace.column_order = order;
         self.workspace.prune_filter();
         self.arrange();
         cx.notify();

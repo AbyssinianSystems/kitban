@@ -3,16 +3,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_channel::Receiver;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    Disableable as _, Sizable as _, StyledExt as _, TitleBar, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AsyncApp, ClipboardItem, Context, Div, Entity, Role, SharedString, Task, TestSupportExt as _,
-    WeakEntity, Window, div, px,
+    AnyElement, AnyWindowHandle, App, AsyncApp, ClipboardItem, Context, Div, Entity, Role,
+    SharedString, Task, TestSupportExt as _, TitlebarOptions, WeakEntity, Window,
+    WindowDecorations, WindowOptions, div, px, size,
 };
 use jiff::{civil::Date, tz::TimeZone};
-use kitban_core::{ColumnMap, ColumnOrder, ItemId, ItemKind, Move, ProjectId, Workspace};
+use kitban_core::{ColumnMap, ColumnOrder, ItemId, ItemKind, Move, Project, ProjectId, Workspace};
 use kitban_github::{
     Access, DeviceCode, Error, GitHub, LoadedProject, Poll, ProjectList, ProjectSummary, Token,
 };
@@ -75,7 +79,18 @@ struct Load {
     result: Task<Result<LoadedProject, Error>>,
 }
 
-/// The window's content, from sign-in to open projects.
+/// What one window shows of the session. Its screen, filters and scrolling are
+/// its own.
+struct Seat {
+    id: usize,
+    /// Shows `loaded`. Kept so that a refresh stays on the same screen.
+    shell: Option<Entity<Shell>>,
+    /// Shows `sample`, while the session is on the sample data.
+    sample: Option<Entity<Shell>>,
+}
+
+/// What every window of Kitban shows, from sign-in to open projects: one
+/// account, its projects and the settings. Each window is a [`SessionWindow`].
 pub struct Session {
     github: GitHub,
     files: Files,
@@ -119,8 +134,14 @@ pub struct Session {
     /// Whether the user moved a card without the permission it takes.
     needs_permission: bool,
     failed: Vec<SharedString>,
-    /// Shows `loaded`. Kept so that a refresh stays on the same screen.
-    shell: Option<Entity<Shell>>,
+    /// The open windows.
+    seats: Vec<Seat>,
+    /// The id of the next window.
+    next_seat: usize,
+    /// Whether the windows have a shell for `loaded`.
+    projects_open: bool,
+    /// The sample projects, with the cards moved in any window.
+    sample: Vec<Project>,
     /// The work in progress. Replacing it cancels what ran before.
     task: Task<()>,
     /// Loads projects alongside each other. Clearing it cancels them.
@@ -140,7 +161,10 @@ enum Stage {
     SignedOut(Option<SharedString>),
     Approving(DeviceCode, Access),
     Choosing(ProjectList),
-    Open(Entity<Shell>),
+    /// Each window shows its shell for the open projects.
+    Open,
+    /// Each window shows its shell for the sample data.
+    Sample,
     Failed(SharedString),
 }
 
@@ -186,7 +210,10 @@ impl Session {
             unmoved: vec![],
             needs_permission: false,
             failed: vec![],
-            shell: None,
+            seats: vec![],
+            next_seat: 0,
+            projects_open: false,
+            sample: vec![],
             task: Task::ready(()),
             loaders: vec![],
             mover: Task::ready(()),
@@ -236,8 +263,71 @@ impl Session {
     }
 
     fn show(&mut self, stage: Stage, cx: &mut Context<Self>) {
+        if !matches!(stage, Stage::Sample) {
+            for seat in &mut self.seats {
+                seat.sample = None;
+            }
+        }
         self.stage = stage;
         cx.notify();
+    }
+
+    /// Takes on a window, which shows what the others show. Returns the id to
+    /// draw it by.
+    pub(crate) fn add_window(&mut self, cx: &mut Context<Self>) -> usize {
+        let id = self.next_seat;
+        self.next_seat += 1;
+        let shell = self.projects_open.then(|| self.new_projects_shell(cx));
+        let sample = matches!(self.stage, Stage::Sample).then(|| self.new_sample_shell(cx));
+        self.seats.push(Seat { id, shell, sample });
+        id
+    }
+
+    /// Forgets a window that closed.
+    pub(crate) fn remove_window(&mut self, id: usize) {
+        self.seats.retain(|seat| seat.id != id);
+    }
+
+    /// Every shell there is, in every window.
+    fn shells(&self) -> impl Iterator<Item = &Entity<Shell>> {
+        let seats = self.seats.iter();
+        seats.flat_map(|seat| seat.shell.iter().chain(&seat.sample))
+    }
+
+    /// Shows the sample data in every window.
+    fn open_sample(&mut self, cx: &mut Context<Self>) {
+        self.sample = sample_workspace(self.today).projects;
+        for index in 0..self.seats.len() {
+            self.seats[index].sample = Some(self.new_sample_shell(cx));
+        }
+        self.show(Stage::Sample, cx);
+    }
+
+    fn new_sample_shell(&self, cx: &mut Context<Self>) -> Entity<Shell> {
+        let workspace = Workspace {
+            projects: self.sample.clone(),
+            ..Workspace::default()
+        };
+        self.new_shell(workspace, Source::Sample, cx)
+    }
+
+    /// Shows a card of the sample data, moved in one window, in the others too.
+    fn move_sample_card(&mut self, change: &Move, cx: &mut Context<Self>) {
+        for project in &mut self.sample {
+            if project.id == change.project {
+                project.apply(change);
+            }
+        }
+        for seat in &self.seats {
+            let Some(shell) = &seat.sample else { continue };
+            let workspace = Workspace {
+                projects: self.sample.clone(),
+                columns: self.columns.clone(),
+                column_order: self.column_order.clone(),
+                ..Workspace::default()
+            };
+            shell.update(cx, |shell, cx| shell.show_sample(workspace, cx));
+        }
     }
 
     fn set_token(&mut self, token: Token, cx: &mut Context<Self>) {
@@ -372,7 +462,10 @@ impl Session {
         self.state_checks.clear();
         self.unmoved.clear();
         self.needs_permission = false;
-        self.shell = None;
+        for seat in &mut self.seats {
+            seat.shell = None;
+        }
+        self.projects_open = false;
         self.task = Task::ready(());
         self.show(Stage::SignedOut(reason), cx);
     }
@@ -420,18 +513,13 @@ impl Session {
                 .any(|chosen| chosen.id == loaded.project.id)
         });
 
-        let shell = match &self.shell {
-            Some(shell) => shell.clone(),
-            None => {
-                let shell = self.new_shell(
-                    Workspace::default(),
-                    Source::GitHub(Progress::default()),
-                    cx,
-                );
-                self.shell.insert(shell).clone()
+        if !self.projects_open {
+            self.projects_open = true;
+            for index in 0..self.seats.len() {
+                self.seats[index].shell = Some(self.new_projects_shell(cx));
             }
-        };
-        self.show(Stage::Open(shell), cx);
+        }
+        self.show(Stage::Open, cx);
         if !self.keep_projects(cx) {
             return;
         }
@@ -754,8 +842,20 @@ impl Session {
         true
     }
 
+    /// Shows the projects, as far as they have loaded, in every window.
     fn show_loaded(&self, cx: &mut Context<Self>) {
-        let Some(shell) = &self.shell else { return };
+        if !self.projects_open {
+            return;
+        }
+        let (workspace, progress) = self.loaded_so_far();
+        for shell in self.seats.iter().filter_map(|seat| seat.shell.as_ref()) {
+            let (workspace, progress) = (workspace.clone(), progress.clone());
+            shell.update(cx, |shell, cx| shell.update(workspace, progress, cx));
+        }
+    }
+
+    /// The open projects with the moves on their way, and how loading is going.
+    fn loaded_so_far(&self) -> (Workspace, Progress) {
         let mut projects: Vec<_> = self
             .loaded
             .iter()
@@ -783,7 +883,16 @@ impl Session {
             access: self.access(),
             loaded_at: self.loaded.iter().map(|loaded| loaded.loaded_at).min(),
         };
+        (workspace, progress)
+    }
+
+    /// A shell for one window that shows the open projects.
+    fn new_projects_shell(&self, cx: &mut Context<Self>) -> Entity<Shell> {
+        let (workspace, progress) = self.loaded_so_far();
+        let source = Source::GitHub(Progress::default());
+        let shell = self.new_shell(Workspace::default(), source, cx);
         shell.update(cx, |shell, cx| shell.update(workspace, progress, cx));
+        shell
     }
 
     fn new_shell(
@@ -796,7 +905,12 @@ impl Session {
         workspace.column_order = self.column_order.clone();
         let today = self.today;
         let board = cx.new(|_| BoardView::new(workspace));
-        if source != Source::Sample {
+        if source == Source::Sample {
+            cx.subscribe(&board, |this, _, change: &Move, cx| {
+                this.move_sample_card(change, cx);
+            })
+            .detach();
+        } else {
             cx.subscribe(&board, |this, _, change: &Move, cx| {
                 this.move_card(change.clone(), cx);
             })
@@ -848,7 +962,8 @@ impl Session {
         shell
     }
 
-    /// Takes over what the user changed in `shell` and saves it.
+    /// Takes over what the user changed in `shell`, saves it and shows it in the
+    /// other windows.
     fn keep_settings(
         &mut self,
         change: SettingChange,
@@ -882,9 +997,18 @@ impl Session {
                 self.settings_error = Some(format!("Your settings were not saved: {error}").into());
             }
         }
-        shell.update(cx, |shell, cx| {
-            shell.set_settings_problems(self.settings_problems(), cx);
-        });
+        let problems = self.settings_problems();
+        for other in self.shells() {
+            let (columns, order) = (self.columns.clone(), self.column_order.clone());
+            let problems = problems.clone();
+            let changed_here = other == shell;
+            other.update(cx, |other, cx| {
+                if !changed_here {
+                    other.set_columns(columns, order, cx);
+                }
+                other.set_settings_problems(problems, cx);
+            });
+        }
     }
 
     /// What went wrong with the settings, in words for the user.
@@ -1000,11 +1124,7 @@ impl Session {
                     .child(
                         other_button("sample")
                             .label("Open sample data")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let sample = sample_workspace(this.today);
-                                let shell = this.new_shell(sample, Source::Sample, cx);
-                                this.show(Stage::Open(shell), cx);
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.open_sample(cx))),
                     ),
             )
             .child(div().max_w(px(400.)).text_color(theme::TEXT_MUTED).child(
@@ -1204,7 +1324,7 @@ impl Session {
                             .label("Try again")
                             .on_click(cx.listener(|this, _, _, cx| this.list_projects(cx))),
                     )
-                    .when(self.shell.is_some(), |this| {
+                    .when(self.projects_open, |this| {
                         this.child(
                             other_button("back")
                                 .label("Back to your projects")
@@ -1309,10 +1429,26 @@ fn working(what: &str) -> Div {
         .child(format!("{what}…"))
 }
 
-impl Render for Session {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Session {
+    /// Draws the window with the id `seat`.
+    fn render_window(
+        &mut self,
+        seat: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let seat = self.seats.iter().find(|known| known.id == seat);
+        let shell = match &self.stage {
+            Stage::Open => seat.and_then(|seat| seat.shell.clone()),
+            Stage::Sample => seat.and_then(|seat| seat.sample.clone()),
+            _ => None,
+        };
+        if let Some(shell) = shell {
+            return shell.into_any_element();
+        }
         let content = match &self.stage {
-            Stage::Open(shell) => return shell.clone().into_any_element(),
+            // Every window has its shell before these stages show.
+            Stage::Open | Stage::Sample => working("Opening"),
             Stage::Working(what) => working(what),
             Stage::SignedOut(error) => {
                 beside_the_cat(self.render_signed_out(error.as_ref(), cx), window)
@@ -1334,6 +1470,68 @@ impl Render for Session {
             .child(title_bar().child(lockup()))
             .child(div().flex_1().min_h_0().w_full().child(content))
             .into_any_element()
+    }
+}
+
+/// One window of Kitban. All of them show the same [`Session`].
+pub struct SessionWindow {
+    session: Entity<Session>,
+    seat: usize,
+}
+
+impl SessionWindow {
+    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
+        let seat = session.update(cx, |session, cx| session.add_window(cx));
+        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        cx.on_release(|this, cx| {
+            let seat = this.seat;
+            this.session
+                .update(cx, |session, _| session.remove_window(seat));
+        })
+        .detach();
+        Self { session, seat }
+    }
+}
+
+impl SessionWindow {
+    /// Opens a window of Kitban onto `session`, in front of the others.
+    pub fn open(
+        session: Entity<Session>,
+        cx: &mut App,
+    ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Self>)>> {
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("Kitban".into()),
+                ..TitleBar::title_bar_options()
+            }),
+            // Linux would otherwise put its own title bar above Kitban's.
+            window_decorations: Some(WindowDecorations::Client),
+            window_min_size: Some(size(px(640.), px(420.))),
+            ..TitleBar::window_options()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| {
+            window.activate_window();
+            cx.new(|cx| Self::new(session, cx))
+        })
+    }
+
+    /// Opens a window for every later launch of Kitban, which `launches` tells
+    /// of.
+    pub fn open_for_launches(launches: Receiver<()>, session: Entity<Session>, cx: &mut App) {
+        cx.spawn(async move |cx| {
+            while launches.recv().await.is_ok() {
+                cx.update(|cx| Self::open(session.clone(), cx).detach_and_log_err(cx));
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for SessionWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let seat = self.seat;
+        self.session
+            .update(cx, |session, cx| session.render_window(seat, window, cx))
     }
 }
 
