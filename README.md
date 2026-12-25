@@ -22,6 +22,8 @@ Kitban remembers the projects you opened and shows them as they last loaded whil
 
 Kitban runs once for each user of a computer. Starting it again opens another window of the Kitban that is running, on the same sign-in, projects and settings. Each window keeps its own screen and filters, and Kitban ends when the last one closes.
 
+"Once" holds for one desktop sign-in. Kitban finds the running one through a lock in a folder of your user (`%LOCALAPPDATA%\kitban` on Windows, `$XDG_RUNTIME_DIR/kitban` on Linux). Two can run on the same sign-in and settings where two launches do not see the same folder, or where the folder cannot be locked or written. If you are signed in to the computer twice (remote desktop beside its own screen, or `ssh -X`), the new window opens where Kitban is already running, and Kitban says so where you started it.
+
 A card you move shows its new place at once. If GitHub refuses the change or there is no connection, the card goes back and Kitban says why. Changes made offline are not kept for later, and closing Kitban right after a move can lose it.
 
 ## Run
