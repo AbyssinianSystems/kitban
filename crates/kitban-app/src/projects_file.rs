@@ -112,6 +112,31 @@ impl ProjectsFile {
         self.path.with_extension("sign-outs")
     }
 
+    /// Whether Kitban closed before the credential store had answered a removal
+    /// of the sign-in, which may still be there.
+    pub fn removing_sign_in(&self) -> bool {
+        self.removing_sign_in_path().exists()
+    }
+
+    /// Notes for the next launch that a removal of the sign-in is on its way,
+    /// or that none is.
+    pub fn set_removing_sign_in(&self, removing: bool) -> io::Result<()> {
+        let path = self.removing_sign_in_path();
+        if !removing {
+            return remove(&path);
+        }
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        fs::write(&path, "")
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+    }
+
+    /// An empty file, there only while a removal is on its way.
+    fn removing_sign_in_path(&self) -> PathBuf {
+        self.path.with_extension("removing-sign-in")
+    }
+
     /// Keeps the projects of a sign-in that started when the computer had seen
     /// `sign_outs` sign-outs, unless there was one since.
     pub fn save(&self, projects: &OpenProjects, sign_outs: u64) -> Result<(), SaveError> {

@@ -128,6 +128,9 @@ pub struct Session {
     /// waits for the one before, so that two never reach the store at once or
     /// out of order. Signing out does not cancel it.
     storing_sign_in: Option<Task<()>>,
+    /// How many removals of the sign-in the store has not answered. While there
+    /// is one, a file says so to the next launch.
+    removals: usize,
     /// Why the store still has a sign-in that it was asked to remove.
     kept_sign_in: Option<SharedString>,
     stage: Stage,
@@ -223,6 +226,7 @@ impl Session {
             saver: Task::ready(()),
             sign_in_store: Rc::new(SystemStore),
             storing_sign_in: None,
+            removals: 0,
             kept_sign_in: None,
             stage: Stage::Working("Checking your sign-in"),
             chosen,
@@ -280,6 +284,12 @@ impl Session {
     fn restore(&mut self, cx: &mut Context<Self>) {
         // Before the sign-in is read, so that a sign-out between the two shows.
         self.sign_outs = self.sign_outs_now();
+        let files = self.files.projects.as_ref();
+        if files.is_some_and(ProjectsFile::removing_sign_in) {
+            let reason = "Kitban closed before it had fully signed you out. Your stored sign-in \
+                          was not used, and Kitban is asking your system to remove it.";
+            return self.end_sign_in(Some(reason.into()), cx);
+        }
         let stored = cx.read_credentials(CREDENTIAL);
         self.task = cx.spawn(async move |this, cx| {
             // A missing or locked credential store means signing in again.
@@ -456,6 +466,11 @@ impl Session {
     /// Asks the store to keep `secret`, or no sign-in at all, after everything
     /// it was asked before.
     fn store_sign_in(&mut self, secret: Option<Vec<u8>>, cx: &mut Context<Self>) {
+        if secret.is_none() {
+            // Before the store is asked, because Kitban may close any time.
+            self.removals += 1;
+            self.note_removals();
+        }
         let before = self.storing_sign_in.take();
         self.storing_sign_in = Some(cx.spawn(async move |this, cx| {
             if let Some(before) = before {
@@ -479,12 +494,27 @@ impl Session {
         }));
     }
 
+    /// Tells the next launch whether the store still has to remove a sign-in.
+    fn note_removals(&self) {
+        let Some(file) = &self.files.projects else {
+            return;
+        };
+        if let Err(error) = file.set_removing_sign_in(self.removals > 0) {
+            eprintln!("The next launch may be wrong about whether you signed out: {error}");
+        }
+    }
+
     fn finish_storing_sign_in(
         &mut self,
         removal: bool,
         answer: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
+        if removal {
+            // A refusal counts as answered too, because the user is told of it.
+            self.removals -= 1;
+            self.note_removals();
+        }
         // The store's own words only, which never hold the sign-in.
         if let Err(why) = &answer {
             let what = if removal { "removed from" } else { "kept in" };

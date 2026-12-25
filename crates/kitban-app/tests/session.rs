@@ -2644,6 +2644,122 @@ fn a_sign_in_still_being_stored_at_sign_out_is_removed_after_it(cx: &mut TestApp
     assert!(!shows(cx, window, "sign-in-problem"));
 }
 
+/// Starts Kitban with its sign-in in `keyring`, before it asks for anything.
+fn launch_with(
+    cx: &mut TestAppContext,
+    server: &StandIn,
+    files: &Files,
+    keyring: &Keyring,
+) -> (Entity<Session>, WindowHandle<Root>) {
+    cx.update(gpui_kit::init);
+    let (github, files) = (server.github.clone(), files.clone());
+    let store = Rc::new(keyring.clone());
+    let session = cx.update(|cx| {
+        cx.new(|cx| {
+            let mut session = Session::new(github, files, date(2027, 3, 10), cx);
+            session.use_sign_in_store(store);
+            session
+        })
+    });
+    let window = another_window(cx, &session);
+    (session, window)
+}
+
+/// Closes the last window and ends the session with all it waits for, as the
+/// end of the process does.
+fn quit(cx: &mut TestAppContext, session: Entity<Session>, window: WindowHandle<Root>) {
+    let ended = session.downgrade();
+    drop(session);
+    close(cx, window);
+    assert!(ended.upgrade().is_none(), "nothing keeps the session");
+}
+
+fn with_projects(folder: &Path) -> Files {
+    Files {
+        projects: Some(ProjectsFile::new(folder.join("kitban/projects.json"))),
+        ..Files::default()
+    }
+}
+
+#[gpui_kit::test]
+fn a_sign_out_that_kitban_closed_on_is_told_and_finished_at_the_next_launch(
+    cx: &mut TestAppContext,
+) {
+    const UNFINISHED: &str = "Kitban closed before it had fully signed you out.";
+    let folder = tempfile::tempdir().unwrap();
+    let files = with_projects(folder.path());
+    let server = stand_in(one_sign_in("token-1"));
+    let keyring = Keyring::default();
+    let (session, window) = launch_with(cx, &server, &files, &keyring);
+    sign_in(cx, window);
+    keyring.0.slow.set(true);
+    click(cx, window, "sign-out");
+    quit(cx, session, window);
+    wait(cx, 5);
+    let kept = keyring.kept().unwrap();
+    assert!(kept.contains("token-1"), "the removal ended with Kitban");
+
+    // The next launch says so too if this one closes as early.
+    for _ in 0..2 {
+        let (session, window) = launch_with(cx, &server, &files, &keyring);
+        assert!(shows(cx, window, "sign-in"));
+        let problem = label(cx, window, "sign-in-problem");
+        assert!(problem.starts_with(UNFINISHED), "{problem}");
+        assert!(keyring.kept().is_some());
+        quit(cx, session, window);
+    }
+
+    let (session, window) = launch_with(cx, &server, &files, &keyring);
+    wait(cx, 5);
+    assert_eq!(keyring.kept(), None);
+    quit(cx, session, window);
+    let (_session, window) = launch_with(cx, &server, &files, &keyring);
+    assert!(shows(cx, window, "sign-in"));
+    assert!(!shows(cx, window, "sign-in-problem"), "all is done");
+}
+
+#[gpui_kit::test]
+fn an_earlier_answer_does_not_hide_a_removal_that_still_waits(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let files = with_projects(folder.path());
+    let server = stand_in([one_sign_in("token-1"), one_sign_in("token-2")].concat());
+    let keyring = Keyring::default();
+    let (session, window) = launch_with(cx, &server, &files, &keyring);
+    keyring.0.slow.set(true);
+    // Each sign-in takes the five seconds that the store takes for one answer.
+    sign_in(cx, window);
+    click(cx, window, "sign-out");
+    sign_in(cx, window);
+    click(cx, window, "sign-out");
+    wait(cx, 5);
+    wait(cx, 5);
+    assert_eq!(keyring.asked(), ["write", "delete", "write", "delete"]);
+    assert!(keyring.kept().unwrap().contains("token-2"));
+    quit(cx, session, window);
+
+    let (_session, window) = launch_with(cx, &server, &files, &keyring);
+    assert!(shows(cx, window, "sign-in-problem"));
+    wait(cx, 5);
+    assert_eq!(keyring.kept(), None);
+}
+
+#[gpui_kit::test]
+fn a_refused_removal_is_told_once_and_not_again_at_the_next_launch(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let files = with_projects(folder.path());
+    let server = stand_in(one_sign_in("token-1"));
+    let keyring = Keyring::default();
+    let (session, window) = launch_with(cx, &server, &files, &keyring);
+    sign_in(cx, window);
+    keyring.0.refuses.set(true);
+    click(cx, window, "sign-out");
+    assert!(shows(cx, window, "sign-in-problem"));
+    quit(cx, session, window);
+
+    let (_session, window) = launch_with(cx, &server, &files, &keyring);
+    assert!(!shows(cx, window, "sign-in-problem"));
+}
+
 #[gpui_kit::test]
 fn a_routine_the_store_does_not_delete_is_not_shown_as_removed(cx: &mut TestAppContext) {
     let (server, session, window) = open_plan_with_claude(cx, vec![]);
