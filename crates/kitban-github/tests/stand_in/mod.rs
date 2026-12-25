@@ -12,6 +12,9 @@ use serde_json::Value;
 /// Answers requests in order with `responses` and records what was asked.
 pub struct StandIn {
     pub github: GitHub,
+    /// Where it listens, for tests that call something other than GitHub.
+    #[allow(dead_code, reason = "only some of the tests that share this do")]
+    pub url: String,
     requests: Arc<Mutex<Vec<String>>>,
 }
 
@@ -53,6 +56,7 @@ pub fn stand_in(responses: Vec<(u16, &'static str, Value)>) -> StandIn {
     });
     StandIn {
         github: GitHub::with_urls("client-1", &url, &url),
+        url,
         requests,
     }
 }

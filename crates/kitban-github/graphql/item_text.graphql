@@ -1,0 +1,13 @@
+query LoadItemText($id: ID!) {
+  node(id: $id) {
+    __typename
+    ... on ProjectV2Item {
+      content {
+        __typename
+        ... on DraftIssue { title body }
+        ... on Issue { title body url }
+        ... on PullRequest { title body url }
+      }
+    }
+  }
+}

@@ -14,6 +14,8 @@ Projects often name the same step differently. Under **Settings**, send each sta
 
 The icons come in three sets, also under **Settings**: Cat, Solid and Color.
 
+A card can go to Claude. Give a [Claude Code routine](https://code.claude.com/docs/en/routines) an API trigger, and paste the trigger's URL and token under **Settings**. The button on a card then shows its link, title and description, and sends them to the routine once you confirm, which starts a run of it. Nothing comes back to Kitban. The token is kept in the system's credential store. Routine triggers are experimental at Anthropic, so this may stop working when they change.
+
 Kitban first asks GitHub to read your projects and organizations. The first time you drag a card, it asks for permission to change your projects. If you decline, everything else keeps working. Items from private repositories stay hidden until you choose "Show private items", because GitHub has no read-only permission for those: granting it gives full access to your private repositories. The sign-in is kept in your system's credential store.
 
 Kitban remembers the projects you opened and shows them as they last loaded while it fetches changes, or when you are offline. That copy, private items included, is an unencrypted file in your user folder (`%LOCALAPPDATA%\kitban` on Windows). Signing out deletes it.

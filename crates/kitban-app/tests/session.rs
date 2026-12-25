@@ -9,11 +9,12 @@ use std::time::Duration;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, SharedString, TestAppContext, Window, WindowHandle, point, px, size,
+    AppContext as _, Entity, ScrollDelta, SharedString, TestAppContext, Window, WindowHandle,
+    point, px, size,
 };
 use jiff::civil::date;
 use kitban_app::instance::{self, Launch};
-use kitban_app::{Files, OpenProjects, ProjectsFile, Session, SessionWindow, SettingsFile};
+use kitban_app::{Claude, Files, OpenProjects, ProjectsFile, Session, SessionWindow, SettingsFile};
 use serde_json::{Value, json};
 use stand_in::{StandIn, stand_in};
 
@@ -2057,4 +2058,215 @@ fn settings_reach_the_other_windows_without_a_file_to_keep_them(cx: &mut TestApp
     drag_column(cx, first, "column-header-Done", "column-Todo");
     let order = ["Done", "Todo", "In progress", "In review"];
     assert_eq!(sample_columns(cx, second), order);
+}
+
+/// Opens [`before`] with routines called at the stand-in, which gives `answers`
+/// after the four requests that takes.
+fn open_plan_with_claude(
+    cx: &mut TestAppContext,
+    answers: Answers,
+) -> (StandIn, Entity<Session>, WindowHandle<Root>) {
+    let mut all = vec![
+        (200, "", code()),
+        (
+            200,
+            "",
+            json!({"access_token": "token-1", "scope": MAY_MOVE}),
+        ),
+        (200, "", projects()),
+        (200, "", before()),
+    ];
+    all.extend(answers);
+    let server = stand_in(all);
+    let (session, window) = open_shared(cx, &server, Files::default());
+    let claude = Claude::at(format!("{}/routines/", server.url));
+    session.update(cx, |session, _| session.use_claude(claude));
+    sign_in(cx, window);
+    click(cx, window, "project-P1");
+    click(cx, window, "open-projects");
+    (server, session, window)
+}
+
+fn type_into(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str, text: &str) {
+    click(cx, window, id);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.input(text, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Scrolls to what is last on a screen, as the part about Claude is.
+fn scroll_to_end(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let down = ScrollDelta::Pixels(point(px(0.), px(-4000.)));
+        window.scroll(id, down, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Pastes a routine's trigger into the settings and goes back to the board.
+fn set_up_routine(cx: &mut TestAppContext, window: WindowHandle<Root>, url: &str) {
+    click(cx, window, "show-settings");
+    scroll_to_end(cx, window, "settings");
+    type_into(cx, window, "claude-url", url);
+    type_into(cx, window, "claude-token", "sk-ant-oat01-secret");
+    click(cx, window, "claude-connect");
+    click(cx, window, "show-board");
+}
+
+fn card_text() -> (u16, &'static str, Value) {
+    let issue = json!({
+        "__typename": "Issue",
+        "title": "Fix it",
+        "body": "Details.\n\nMore.",
+        "url": "https://github.com/me/app/issues/7",
+    });
+    let item = json!({"__typename": "ProjectV2Item", "content": issue});
+    (200, "", json!({"data": {"node": item}}))
+}
+
+#[gpui_kit::test]
+fn a_card_goes_to_claude_once_the_user_has_read_it(cx: &mut TestAppContext) {
+    let run = json!({
+        "type": "routine_fire",
+        "claude_code_session_url": "https://claude.ai/code/session_01",
+    });
+    let (server, session, window) =
+        open_plan_with_claude(cx, vec![card_text(), (200, "", run), card_text()]);
+    assert!(!shows(cx, window, "send-a"), "no routine yet");
+
+    set_up_routine(cx, window, &format!("{}/routines/trig_1/fire", server.url));
+    click(cx, window, "send-a");
+    assert_eq!(
+        label(cx, window, "claude-draft-text"),
+        "Fix it\nhttps://github.com/me/app/issues/7\n\nDetails.\n\nMore."
+    );
+    assert_eq!(sent(&server, 4)["variables"]["id"], "a");
+    assert_eq!(server.count(), 5, "nothing went to Claude yet");
+    assert!(!shows(cx, window, "sent-a"));
+
+    click(cx, window, "claude-send");
+    assert!(!shows(cx, window, "claude-draft"));
+    assert!(shows(cx, window, "sent-a"));
+    assert!(!shows(cx, window, "sent-b"));
+    let request = server.request(5);
+    assert!(request.starts_with("POST /routines/trig_1/fire "));
+    assert!(
+        request
+            .to_lowercase()
+            .contains("authorization: bearer sk-ant-oat01-secret\r\n")
+    );
+    let text = "Fix it\nhttps://github.com/me/app/issues/7\n\nDetails.\n\nMore.";
+    assert_eq!(sent(&server, 5), json!({"text": text}));
+
+    // Every window knows, and a card opened and closed again goes nowhere.
+    let second = another_window(cx, &session);
+    assert!(shows(cx, second, "sent-a"));
+    click(cx, second, "send-b");
+    assert!(shows(cx, second, "claude-draft-text"));
+    click(cx, second, "claude-cancel");
+    assert!(!shows(cx, second, "claude-draft"));
+    assert_eq!(server.count(), 7);
+    assert!(!shows(cx, second, "sent-b"));
+
+    // Without the routine no card offers to go.
+    click(cx, window, "show-settings");
+    click(cx, window, "claude-remove");
+    assert!(shows(cx, window, "claude-url"));
+    assert!(!shows(cx, second, "send-b"));
+}
+
+#[gpui_kit::test]
+fn a_card_claude_does_not_take_says_why_and_is_not_marked(cx: &mut TestAppContext) {
+    let run = json!({"type": "routine_fire"});
+    let (server, _session, window) =
+        open_plan_with_claude(cx, vec![card_text(), (401, "", json!({})), (200, "", run)]);
+    set_up_routine(cx, window, &format!("{}/routines/trig_1/fire", server.url));
+    click(cx, window, "send-a");
+    click(cx, window, "claude-send");
+    let why = label(cx, window, "claude-problem");
+    assert!(why.contains("did not accept the token"), "{why}");
+    assert!(
+        shows(cx, window, "claude-draft-text"),
+        "still there to read"
+    );
+    assert_eq!(server.count(), 6, "not tried again unasked");
+
+    click(cx, window, "claude-cancel");
+    assert!(!shows(cx, window, "sent-a"));
+
+    // The same text goes when the user asks again.
+    click(cx, window, "send-a");
+    assert!(label(cx, window, "claude-problem").contains("did not load"));
+    assert!(!shows(cx, window, "claude-send"), "nothing to send");
+    assert_eq!(server.count(), 7);
+}
+
+#[gpui_kit::test]
+fn a_send_without_an_answer_warns_before_it_is_sent_a_second_time(cx: &mut TestAppContext) {
+    let run = json!({"type": "routine_fire"});
+    let (server, _session, window) =
+        open_plan_with_claude(cx, vec![card_text(), (503, "", json!({})), (200, "", run)]);
+    set_up_routine(cx, window, &format!("{}/routines/trig_1/fire", server.url));
+    click(cx, window, "send-a");
+    click(cx, window, "claude-send");
+    let why = label(cx, window, "claude-problem");
+    assert!(why.contains("a run may have started"), "{why}");
+    assert!(why.contains("claude.ai/code"), "{why}");
+    assert!(!shows(cx, window, "claude-send"), "no plain retry");
+    assert!(!shows(cx, window, "sent-a"), "not known to have gone");
+    assert_eq!(server.count(), 6);
+
+    click(cx, window, "claude-send-again");
+    assert!(!shows(cx, window, "claude-draft"));
+    assert!(shows(cx, window, "sent-a"));
+    assert_eq!(sent(&server, 5), sent(&server, 6));
+}
+
+#[gpui_kit::test]
+fn a_refused_send_can_be_tried_again_from_the_same_card(cx: &mut TestAppContext) {
+    let run = json!({"type": "routine_fire"});
+    let (server, _session, window) =
+        open_plan_with_claude(cx, vec![card_text(), (429, "", json!({})), (200, "", run)]);
+    set_up_routine(cx, window, &format!("{}/routines/trig_1/fire", server.url));
+    click(cx, window, "send-a");
+    click(cx, window, "claude-send");
+    let why = label(cx, window, "claude-problem");
+    assert!(why.contains("too often this hour"), "{why}");
+    assert!(!why.contains("may have started"), "{why}");
+    assert!(!shows(cx, window, "claude-send-again"));
+    click(cx, window, "claude-send");
+    assert!(!shows(cx, window, "claude-draft"));
+    assert!(shows(cx, window, "sent-a"));
+    assert_eq!(sent(&server, 5), sent(&server, 6));
+}
+
+#[gpui_kit::test]
+fn a_trigger_anywhere_but_at_claude_is_not_taken(cx: &mut TestAppContext) {
+    let (server, _session, window) = open_plan_with_claude(cx, vec![]);
+    set_up_routine(cx, window, "https://example.com/routines/trig_1/fire");
+    assert!(!shows(cx, window, "send-a"));
+    click(cx, window, "show-settings");
+    let why = label(cx, window, "claude-settings-problem");
+    assert!(why.contains("not a routine's trigger URL"), "{why}");
+    assert_eq!(server.count(), 4, "nothing was called");
+}
+
+#[gpui_kit::test]
+fn the_sample_cards_do_not_offer_to_go_to_claude(cx: &mut TestAppContext) {
+    let server = stand_in(vec![]);
+    let (session, window) = open_shared(cx, &server, Files::default());
+    let claude = Claude::at(format!("{}/routines/", server.url));
+    session.update(cx, |session, _| session.use_claude(claude));
+    click(cx, window, "sample");
+    set_up_routine(cx, window, &format!("{}/routines/trig_1/fire", server.url));
+    assert!(shows(cx, window, "card-sign-in"));
+    assert!(!shows(cx, window, "send-sign-in"));
+    click(cx, window, "show-settings");
+    scroll_to_end(cx, window, "settings");
+    assert!(shows(cx, window, "claude-connected"));
 }

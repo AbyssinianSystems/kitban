@@ -430,6 +430,46 @@ fn an_item_without_an_issue_in_sight_is_neither_open_nor_closed() {
 }
 
 #[test]
+fn an_item_says_its_title_description_and_page() {
+    let page = "https://github.com/me/app/issues/1";
+    let cases = [
+        (
+            json!({"__typename": "Issue", "title": "One", "body": "Text", "url": page}),
+            Some(page),
+        ),
+        (
+            json!({"__typename": "PullRequest", "title": "One", "body": "Text", "url": page}),
+            Some(page),
+        ),
+        (
+            json!({"__typename": "DraftIssue", "title": "One", "body": "Text"}),
+            None,
+        ),
+    ];
+    for (content, link) in cases {
+        let node = json!({"__typename": "ProjectV2Item", "content": content});
+        let server = stand_in(vec![(200, "", json!({"data": {"node": node}}))]);
+        let text = server.github.item_text(&token(), &ItemId("i1".into()));
+        let text = text.unwrap().unwrap();
+        assert_eq!((text.title.as_str(), text.body.as_str()), ("One", "Text"));
+        assert_eq!(text.link.as_deref(), link);
+        assert!(server.request(0).contains("i1"));
+    }
+}
+
+#[test]
+fn an_item_out_of_sight_says_nothing() {
+    for node in [
+        json!({"__typename": "ProjectV2Item", "content": null}),
+        Value::Null,
+    ] {
+        let server = stand_in(vec![(200, "", json!({"data": {"node": node}}))]);
+        let text = server.github.item_text(&token(), &ItemId("i1".into()));
+        assert_eq!(text.unwrap(), None, "{node}");
+    }
+}
+
+#[test]
 fn failures_say_what_went_wrong() {
     let server = stand_in(vec![
         (401, "", json!({"message": "Bad credentials"})),

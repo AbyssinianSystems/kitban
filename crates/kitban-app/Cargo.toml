@@ -20,6 +20,7 @@ kitban-core.workspace = true
 kitban-github.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ureq = { version = "3", features = ["json"] }
 
 [build-dependencies]
 embed-resource = "3"

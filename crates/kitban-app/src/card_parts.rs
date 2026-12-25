@@ -165,6 +165,20 @@ pub fn closed_mark() -> Div {
         .child("Closed")
 }
 
+/// Says that a card went to Claude. Outlined in teal, so that it looks like
+/// neither a label nor the mark for a closed card.
+pub fn sent_mark() -> Div {
+    div()
+        .flex_none()
+        .px(px(7.))
+        .py(px(2.))
+        .rounded_full()
+        .border_1()
+        .border_color(theme::TEAL)
+        .text_color(theme::TEAL_BRIGHT)
+        .child("Sent to Claude")
+}
+
 /// A small bordered label.
 #[derive(IntoElement)]
 pub struct Chip(pub SharedString);
