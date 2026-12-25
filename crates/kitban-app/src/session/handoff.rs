@@ -188,7 +188,8 @@ impl Session {
                 self.handoff.routine = Some(routine);
                 answer.err().map(|why| {
                     format!(
-                        "This routine was not saved in your system's credential store, so it                          lasts only until Kitban closes: {why}"
+                        "This routine was not saved in your system's credential store, so it \
+                        lasts only until Kitban closes: {why}"
                     )
                 })
             }
@@ -200,11 +201,13 @@ impl Session {
             // not shown as gone.
             (Change::Remove, Err(why)) => Some(if self.handoff.routine.is_some() {
                 format!(
-                    "The routine was not removed from your system's credential store, so                      cards still go to it: {why}"
+                    "The routine was not removed from your system's credential store, so \
+                    cards still go to it: {why}"
                 )
             } else {
                 format!(
-                    "The routine was not removed from your system's credential store, so it                      may be back when Kitban opens again: {why}"
+                    "The routine was not removed from your system's credential store, so it \
+                    may be back when Kitban opens again: {why}"
                 )
             }),
         };
@@ -354,20 +357,52 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
-    fn a_save_and_a_removal_reach_the_store_one_after_the_other(cx: &mut TestAppContext) {
+    fn session(cx: &mut TestAppContext) -> Entity<Session> {
         cx.update(gpui_kit::init);
         // Nothing listens there, and nothing here calls it.
         let github = GitHub::with_urls("client-1", "http://127.0.0.1:9", "http://127.0.0.1:9");
         let today = jiff::civil::date(2027, 3, 10);
-        let session = cx.new(|cx| Session::new(github, Files::default(), today, cx));
+        cx.new(|cx| Session::new(github, Files::default(), today, cx))
+    }
+
+    fn routine(id: &str) -> Change {
+        let url = format!("https://api.anthropic.com/v1/claude_code/routines/{id}/fire");
+        Change::Keep(Claude::default().routine(&url, "sk-ant-oat01-a").unwrap())
+    }
+
+    #[gpui_kit::test]
+    fn the_store_warnings_read_as_written(cx: &mut TestAppContext) {
+        session(cx).update(cx, |this, cx| {
+            let mut warning = |change| {
+                this.handoff.unanswered += 1;
+                this.finish_storing(change, Err("Locked.".into()), cx);
+                this.handoffs().store_problem.unwrap()
+            };
+            // With no routine set up, then with the one that was not saved.
+            assert_eq!(
+                warning(Change::Remove),
+                "The routine was not removed from your system's credential store, so it may \
+                 be back when Kitban opens again: Locked."
+            );
+            assert_eq!(
+                warning(routine("trig_1")),
+                "This routine was not saved in your system's credential store, so it lasts \
+                 only until Kitban closes: Locked."
+            );
+            assert_eq!(
+                warning(Change::Remove),
+                "The routine was not removed from your system's credential store, so cards \
+                 still go to it: Locked."
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_save_and_a_removal_reach_the_store_one_after_the_other(cx: &mut TestAppContext) {
+        let session = session(cx);
         let calls = Rc::new(RefCell::new(Vec::new()));
         session.update(cx, |this, cx| {
             this.use_routine_store(Rc::new(Slow(calls.clone())));
-            let routine = |id: &str| {
-                let url = format!("https://api.anthropic.com/v1/claude_code/routines/{id}/fire");
-                Change::Keep(Claude::default().routine(&url, "sk-ant-oat01-a").unwrap())
-            };
             this.store_in_turn(routine("trig_1"), cx);
             this.store_in_turn(Change::Remove, cx);
             this.store_in_turn(routine("trig_2"), cx);
