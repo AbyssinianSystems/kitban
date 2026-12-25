@@ -2,7 +2,7 @@
 //! which starts a run of that routine with the card as its text. The endpoint
 //! is experimental. Every call blocks, so run them off the UI thread.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::Duration;
 
@@ -133,6 +133,12 @@ pub struct Handoffs {
     /// The cards sent since Kitban opened, each with the page of its run where
     /// Claude named one.
     pub sent: HashMap<ItemId, Option<String>>,
+    /// The cards with a send that has no answer yet. None of them goes again
+    /// before it has one.
+    pub on_the_way: HashSet<ItemId>,
+    /// The cards that may have started a run nobody answered for, each with
+    /// what the user was told. Sending one again may start a second run.
+    pub unanswered: HashMap<ItemId, String>,
 }
 
 /// The place routine triggers are called at.

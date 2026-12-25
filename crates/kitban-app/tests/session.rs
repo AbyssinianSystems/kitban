@@ -2232,6 +2232,46 @@ fn a_send_without_an_answer_warns_before_it_is_sent_a_second_time(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn a_card_closed_after_no_answer_warns_in_every_window_that_opens_it(cx: &mut TestAppContext) {
+    let run = json!({"type": "routine_fire"});
+    let answers = vec![
+        card_text(),
+        (503, "", json!({})),
+        card_text(),
+        card_text(),
+        (200, "", run),
+    ];
+    let (server, session, window) = open_plan_with_claude(cx, answers);
+    set_up_routine(cx, window, &format!("{}/routines/trig_1/fire", server.url));
+    click(cx, window, "send-a");
+    click(cx, window, "claude-send");
+    click(cx, window, "claude-cancel");
+    assert!(!shows(cx, window, "claude-draft"));
+
+    // Opened again, here and in another window, the card still says that a
+    // run may have started, and has no plain send.
+    let second = another_window(cx, &session);
+    for window in [window, second] {
+        click(cx, window, "send-a");
+        assert!(shows(cx, window, "claude-draft-text"));
+        let why = label(cx, window, "claude-problem");
+        assert!(why.contains("a run may have started"), "{why}");
+        assert!(!shows(cx, window, "claude-send"), "no plain send");
+        assert!(shows(cx, window, "claude-send-again"));
+    }
+    assert_eq!(server.count(), 8, "nothing went a second time unasked");
+
+    // Sent a second time from one window, it leaves the dialog of the other
+    // with nothing to press.
+    click(cx, second, "claude-send-again");
+    assert!(!shows(cx, second, "claude-draft"));
+    assert!(!shows(cx, window, "claude-draft"));
+    assert!(shows(cx, window, "sent-a"));
+    assert_eq!(server.count(), 9);
+    assert_eq!(sent(&server, 5), sent(&server, 8));
+}
+
+#[gpui_kit::test]
 fn a_refused_send_can_be_tried_again_from_the_same_card(cx: &mut TestAppContext) {
     let run = json!({"type": "routine_fire"});
     let (server, _session, window) =
