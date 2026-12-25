@@ -98,7 +98,9 @@ impl ProjectsFile {
         match self.read_sign_outs() {
             Ok(now) if now == sign_outs => Ok(()),
             Ok(_) => Err(SaveError::SignedOut),
-            // No count is how a computer with no sign-out yet looks.
+            // A sign-in that started with no count to read saves while there is
+            // none: a missing one is how a computer with no sign-out yet looks,
+            // and a damaged one would otherwise sign out every sign-in.
             Err(_) if sign_outs == 0 => Ok(()),
             Err(error) => Err(SaveError::CountLost(error)),
         }

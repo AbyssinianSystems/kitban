@@ -1245,6 +1245,56 @@ fn more_access_in_a_second_copy_keeps_no_projects_after_a_sign_out(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn more_access_after_the_sign_out_count_went_missing_is_not_called_a_sign_out(
+    cx: &mut TestAppContext,
+) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kitban/projects.json");
+    let files = Files {
+        projects: Some(ProjectsFile::new(&path)),
+        ..Files::default()
+    };
+    let server = stand_in(vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-1"})),
+        (200, "", projects()),
+        // After a sign-out, which leaves a count behind.
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-2"})),
+        (200, "", projects()),
+        (200, "", project()),
+        // It asks for more access, and GitHub gives it.
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-3"})),
+    ]);
+    let window = open_with(cx, &server, files);
+    sign_in(cx, window);
+    click(cx, window, "sign-out");
+    sign_in(cx, window);
+    click(cx, window, "project-P1");
+    click(cx, window, "open-projects");
+    assert!(shows(cx, window, "card-draft"));
+
+    // Nobody signed out: the count is deleted, and so are the kept projects.
+    std::fs::remove_file(folder.path().join("kitban/projects.sign-outs")).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    click(cx, window, "show-private");
+    assert!(shows(cx, window, "open-github"));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(server.count(), 9, "GitHub gave the access");
+    let problem = label(cx, window, "sign-in-problem");
+    assert!(
+        problem.starts_with("Kitban could not check whether you signed out in another copy ("),
+        "{problem}"
+    );
+    assert!(problem.contains("projects.sign-outs"), "{problem}");
+    assert!(!shows(cx, window, "card-draft"));
+    assert!(!path.exists());
+    assert!(!folder.path().join("kitban/projects.json.new").exists());
+}
+
+#[gpui_kit::test]
 fn signing_in_again_reopens_the_chosen_projects(cx: &mut TestAppContext) {
     let server = stand_in(vec![
         (200, "", code()),

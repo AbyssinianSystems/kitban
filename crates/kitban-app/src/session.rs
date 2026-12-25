@@ -842,7 +842,8 @@ impl Session {
     }
 
     /// Keeps the open projects for the next launch. Returns `false` if another
-    /// copy of Kitban signed out, which signs this one out instead.
+    /// copy of Kitban signed out, or the count that would show it is lost,
+    /// which signs this one out instead.
     fn keep_projects(&mut self, cx: &mut Context<Self>) -> bool {
         // What is ticked there counts once the user opens it.
         if matches!(self.stage, Stage::Choosing(_)) {
