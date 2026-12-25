@@ -1054,6 +1054,11 @@ impl Session {
             loading: self.loading.len(),
             failed: self.failed.clone(),
             hidden_items: self.loaded.iter().map(|loaded| loaded.hidden_items).sum(),
+            incomplete_items: self
+                .loaded
+                .iter()
+                .map(|loaded| loaded.incomplete_items)
+                .sum(),
             unmoved: self.unmoved.clone(),
             needs_permission: self.needs_permission,
             access: self.access(),

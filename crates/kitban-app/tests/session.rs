@@ -144,6 +144,55 @@ fn signing_in_leads_to_a_chosen_project_on_the_board(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn dates_and_labels_github_withholds_are_said_to_be_missing(cx: &mut TestAppContext) {
+    let mut partial = project();
+    // The issue is there, but not its dates and labels.
+    partial["data"]["node"]["items"]["nodes"] = json!([{
+        "id": "issue", "status": null, "fieldValues": {"nodes": []},
+        "content": {
+            "__typename": "Issue",
+            "title": "Fix it",
+            "state": "OPEN",
+            "number": 7,
+            "repository": {"nameWithOwner": "me/app"},
+            "assignees": {"nodes": []},
+            "labels": null,
+            "issueFieldValues": null,
+        },
+    }]);
+    let whole = partial.clone();
+    partial["errors"] = json!(["labels", "issueFieldValues"].map(|part| json!({
+        "type": "FORBIDDEN",
+        "path": ["node", "items", "nodes", 0, "content", part],
+        "message": "Resource not accessible",
+    })));
+    let server = stand_in(vec![
+        (200, "", code()),
+        (200, "", json!({"access_token": "token-1"})),
+        (200, "", projects()),
+        (200, "", partial),
+        (200, "", whole),
+    ]);
+    let window = open(cx, &server);
+    click(cx, window, "sign-in");
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    click(cx, window, "project-P1");
+    click(cx, window, "open-projects");
+    assert!(shows(cx, window, "card-issue"));
+    assert!(!shows(cx, window, "problems"));
+    assert_eq!(
+        label(cx, window, "hidden-items"),
+        "Some dates, labels or assignees of 1 item hidden by GitHub"
+    );
+    // Nothing says that more access to private items would bring them back.
+    assert!(!shows(cx, window, "show-private"));
+
+    click(cx, window, "refresh");
+    assert!(!shows(cx, window, "hidden-items"));
+}
+
+#[gpui_kit::test]
 fn a_revoked_sign_in_returns_to_the_sign_in_screen(cx: &mut TestAppContext) {
     let server = stand_in(vec![
         (200, "", code()),

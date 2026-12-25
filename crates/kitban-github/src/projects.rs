@@ -56,6 +56,10 @@ pub struct LoadedProject {
     pub status_field: Option<String>,
     /// Items GitHub withheld because this sign-in may not see them.
     pub hidden_items: usize,
+    /// Items here that GitHub withheld a part of, such as an issue's dates or
+    /// labels. Files kept by versions that did not count them lack it.
+    #[serde(default)]
+    pub incomplete_items: usize,
     pub loaded_at: Timestamp,
 }
 
@@ -134,7 +138,17 @@ impl GitHub {
             };
             // Showing a page GitHub could not finish would drop cards, or their
             // status and dates, unsaid.
-            let failures = messages(errors.into_iter().filter(|error| !withholds_item(error)));
+            let mut withheld = HashSet::new();
+            let mut failures = vec![];
+            for error in errors {
+                match withheld_from(&error) {
+                    Some(index) => {
+                        withheld.insert(index);
+                    }
+                    None => failures.push(error),
+                }
+            }
+            let failures = messages(failures);
             if !failures.is_empty() {
                 return Err(Error::Refused(failures.join("; ")));
             }
@@ -153,7 +167,8 @@ impl GitHub {
                     })
                     .collect();
             }
-            nodes.extend(page.items.nodes.into_iter().flatten());
+            let page_nodes = page.items.nodes.into_iter().flatten().enumerate();
+            nodes.extend(page_nodes.map(|(index, node)| (node, withheld.contains(&index))));
             let info = page.items.page_info;
             if !info.has_next_page {
                 break;
@@ -170,16 +185,20 @@ impl GitHub {
         // later page is the newer answer.
         let mut seen = HashSet::new();
         nodes.reverse();
-        nodes.retain(|node| {
+        nodes.retain(|(node, _)| {
             node.as_ref()
                 .is_none_or(|node| seen.insert(node.id.clone()))
         });
         nodes.reverse();
 
         let mut hidden_items = 0;
-        for node in nodes {
+        let mut incomplete_items = 0;
+        for (node, withheld) in nodes {
             match node.and_then(item) {
-                Some(item) => project.items.push(item),
+                Some(item) => {
+                    project.items.push(item);
+                    incomplete_items += usize::from(withheld);
+                }
                 None => hidden_items += 1,
             }
         }
@@ -187,6 +206,7 @@ impl GitHub {
             project,
             status_field,
             hidden_items,
+            incomplete_items,
             loaded_at: Timestamp::now(),
         })
     }
@@ -215,22 +235,24 @@ impl GitHub {
     }
 }
 
-/// Whether an error says that this sign-in may not see an item or what is in it.
-/// GitHub does that on purpose, so it is no failure. Any other error is one,
-/// also when it is about an item's status or field values.
-fn withholds_item(error: &QueryError) -> bool {
+/// The place on its page of the item that an error says this sign-in may not see,
+/// or not all of. GitHub does that on purpose, so it is no failure. Any other
+/// error is one, also when it is about an item's status or field values.
+fn withheld_from(error: &QueryError) -> Option<usize> {
     use PathFragment::{Index, Key};
 
-    let on_purpose = matches!(error.kind.as_deref(), Some("FORBIDDEN" | "NOT_FOUND"));
-    let Some([Key(node), Key(items), Key(nodes), Index(_), rest @ ..]) = error.path.as_deref()
+    if !matches!(error.kind.as_deref(), Some("FORBIDDEN" | "NOT_FOUND")) {
+        return None;
+    }
+    let [Key(node), Key(items), Key(nodes), Index(index), rest @ ..] = error.path.as_deref()?
     else {
-        return false;
+        return None;
     };
-    on_purpose
-        && [node, items, nodes] == ["node", "items", "nodes"]
+    let in_item = [node, items, nodes] == ["node", "items", "nodes"]
         && rest
             .first()
-            .is_none_or(|part| matches!(part, Key(part) if part == "content"))
+            .is_none_or(|part| matches!(part, Key(part) if part == "content"));
+    in_item.then(|| usize::try_from(*index).ok())?
 }
 
 /// Converts an item, or returns `None` for one whose content GitHub withheld.

@@ -51,6 +51,8 @@ pub struct Progress {
     pub failed: Vec<SharedString>,
     /// Items GitHub withheld from this sign-in.
     pub hidden_items: usize,
+    /// Items shown without a part that GitHub withheld, such as their dates.
+    pub incomplete_items: usize,
     /// Cards that went back after a move, and why, in words for the user.
     pub unmoved: Vec<SharedString>,
     /// Whether the user moved a card without the permission it takes.

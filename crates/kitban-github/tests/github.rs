@@ -556,6 +556,84 @@ fn items_github_withholds_are_hidden_even_when_it_says_why() {
     }
 }
 
+#[test]
+fn an_item_github_withholds_a_part_of_loads_and_is_counted() {
+    let mut content = content("Issue", "OPEN");
+    content["labels"] = json!({"nodes": [{"name": "bug"}]});
+    content["issueFieldValues"] = json!({"nodes": [{
+        "__typename": "IssueFieldDateValue",
+        "value": "2027-02-01",
+        "field": {"__typename": "IssueFieldDate", "name": "Start date"},
+    }]});
+    let issue = json!({
+        "id": "i1", "status": null, "fieldValues": {"nodes": []}, "content": content,
+    });
+    let whole = page(None, vec![hidden_item("h1"), issue]);
+    let part = |name: &str| json!(["node", "items", "nodes", 1, "content", name]);
+    let load = |answers: Vec<Value>| {
+        let answers = answers.into_iter().map(|page| (200, "", page)).collect();
+        let server = stand_in(answers);
+        server
+            .github
+            .load_project(&token(), &ProjectId("P1".into()))
+    };
+
+    let loaded = load(vec![whole.clone()]).unwrap();
+    assert_eq!((loaded.hidden_items, loaded.incomplete_items), (1, 0));
+
+    for kind in ["FORBIDDEN", "NOT_FOUND"] {
+        for parts in [
+            vec!["issueFieldValues"],
+            vec!["labels"],
+            vec!["issueFieldValues", "labels"],
+        ] {
+            let mut partial = whole.clone();
+            let mut errors = vec![json!({
+                "type": kind,
+                "path": ["node", "items", "nodes", 0, "content"],
+                "message": "Resource not accessible",
+            })];
+            for name in &parts {
+                partial["data"]["node"]["items"]["nodes"][1]["content"][name] = Value::Null;
+                errors.push(json!({
+                    "type": kind, "path": part(name), "message": "Resource not accessible",
+                }));
+            }
+            partial["errors"] = json!(errors);
+
+            let loaded = load(vec![partial.clone()]).unwrap();
+            // The item withheld whole is hidden, and the other one counts once.
+            assert_eq!(
+                (loaded.hidden_items, loaded.incomplete_items),
+                (1, 1),
+                "{kind} {parts:?}"
+            );
+            let [item] = loaded.project.items.as_slice() else {
+                panic!("the issue loads: {kind} {parts:?}");
+            };
+            let gone = |name| parts.contains(&name);
+            assert_eq!(item.dates.is_none(), gone("issueFieldValues"));
+            assert_eq!(item.labels.is_empty(), gone("labels"));
+
+            // Of an item on two pages, only the later answer counts.
+            let mut first = partial.clone();
+            first["data"]["node"]["items"]["pageInfo"] =
+                json!({"hasNextPage": true, "endCursor": "next-page"});
+            let loaded = load(vec![first, whole.clone()]).unwrap();
+            assert_eq!((loaded.hidden_items, loaded.incomplete_items), (1, 0));
+        }
+    }
+
+    // At the same place, an error GitHub does not make on purpose is a failure.
+    for name in ["issueFieldValues", "labels"] {
+        let mut failed = whole.clone();
+        failed["data"]["node"]["items"]["nodes"][1]["content"][name] = Value::Null;
+        failed["errors"] = json!([{"path": part(name), "message": "Something went wrong"}]);
+        let error = load(vec![failed]).unwrap_err();
+        assert!(matches!(error, Error::Refused(message) if message == "Something went wrong"));
+    }
+}
+
 fn content(kind: &str, state: &str) -> Value {
     json!({
         "__typename": kind,

@@ -2,7 +2,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, SharedString, div, px};
+use gpui_kit::{Context, Role, SharedString, TestSupportExt as _, div, px};
 
 use crate::assets::Glyph;
 use crate::icons::NavIcon;
@@ -158,15 +158,33 @@ impl Shell {
             .children(rows)
     }
 
-    /// Says how many items GitHub withheld, and offers to ask for them.
+    /// Says how many items GitHub withheld whole or in part, and offers to ask
+    /// for the whole ones.
     fn hidden_items(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let Source::GitHub(progress) = self.source() else {
             return None;
         };
-        let count = progress.hidden_items;
-        let items = if count == 1 { "item" } else { "items" };
-        (count > 0).then(|| {
+        let items = |count| match count {
+            1 => "1 item".to_owned(),
+            _ => format!("{count} items"),
+        };
+        let (hidden, incomplete) = (progress.hidden_items, progress.incomplete_items);
+        let mut notes = vec![];
+        if hidden > 0 {
+            notes.push(format!("{} hidden by GitHub", items(hidden)));
+        }
+        if incomplete > 0 {
+            notes.push(format!(
+                "Some dates, labels or assignees of {} hidden by GitHub",
+                items(incomplete)
+            ));
+        }
+        (!notes.is_empty()).then(|| {
             v_flex()
+                .id("hidden-items")
+                .role(Role::Note)
+                .aria_label(notes.join("\n"))
+                .test_support()
                 .items_start()
                 .gap_1()
                 .px_3()
@@ -177,8 +195,8 @@ impl Shell {
                 .bg(theme::CARD)
                 .text_size(px(13.))
                 .text_color(theme::TEXT_MUTED)
-                .child(format!("{count} {items} hidden by GitHub"))
-                .when(!progress.access.private_items, |this| {
+                .children(notes.into_iter().map(|note| div().w_full().child(note)))
+                .when(hidden > 0 && !progress.access.private_items, |this| {
                     this.child(
                         Button::new("show-private")
                             .ghost()
