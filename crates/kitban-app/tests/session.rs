@@ -2716,3 +2716,48 @@ fn a_refusal_that_arrives_after_the_dialog_was_closed_is_still_told(cx: &mut Tes
     click(cx, window, "claude-unsent-dismiss");
     assert!(!shows(cx, window, "claude-unsent"));
 }
+
+#[gpui_kit::test]
+fn the_timeline_moves_on_to_a_new_day(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let server = stand_in(vec![]);
+    let github = server.github.clone();
+    let today = Rc::new(Cell::new(date(2027, 3, 10)));
+    let session = cx.new(|cx| Session::new(github, Files::default(), today.get(), cx));
+    let clock = today.clone();
+    session.update(cx, |session, cx| {
+        session.follow_clock(move || clock.get(), cx)
+    });
+    let open = |cx: &mut TestAppContext| {
+        let session = session.clone();
+        cx.open_window(size(px(1280.), px(720.)), |window, cx| {
+            Root::new(cx.new(|cx| SessionWindow::new(session, cx)), window, cx)
+        })
+    };
+    // How far the start of a sample card is from the today marker, in days.
+    let from_today = |cx: &mut TestAppContext, window: WindowHandle<Root>| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let day = window.find("timeline-today").bounds();
+            (window.find("bar-drag").bounds().left() - day.left()) / day.size.width
+        })
+        .unwrap()
+    };
+    let window = open(cx);
+    cx.run_until_parked();
+    click(cx, window, "sample");
+    click(cx, window, "show-timeline");
+    assert_eq!(from_today(cx, window), -3.);
+
+    today.set(date(2027, 3, 11));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(from_today(cx, window), -4.);
+
+    // A window opened before the next look at the clock has the new day too.
+    today.set(date(2027, 3, 12));
+    let second = open(cx);
+    click(cx, second, "show-timeline");
+    assert_eq!(from_today(cx, second), -5.);
+    assert_eq!(from_today(cx, window), -5.);
+}

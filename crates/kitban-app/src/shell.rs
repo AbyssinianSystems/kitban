@@ -158,6 +158,11 @@ impl Shell {
         }
     }
 
+    pub(crate) fn set_today(&mut self, today: Date, cx: &mut Context<Self>) {
+        self.today = today;
+        cx.notify();
+    }
+
     /// Shows what has loaded so far, keeping the open screen.
     pub fn update(&mut self, workspace: Workspace, progress: Progress, cx: &mut Context<Self>) {
         let loading = progress.loading > 0;
