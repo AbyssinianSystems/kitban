@@ -21,7 +21,7 @@ use crate::assets::{cat, sleeping_cat};
 use crate::board_view::BoardView;
 use crate::controls::{main_button, other_button, warning_box};
 use crate::icons::IconSet;
-use crate::projects_file::{OpenProjects, ProjectsFile};
+use crate::projects_file::{OpenProjects, ProjectsFile, SaveError};
 use crate::sample::sample_workspace;
 use crate::settings::{SettingChange, Settings, SettingsFile, UnsavedChanges};
 use crate::shared_token::SharedToken;
@@ -90,6 +90,9 @@ pub struct Session {
     unsaved_settings: UnsavedChanges,
     today: Date,
     token: Option<Token>,
+    /// How many sign-outs this computer had seen when this sign-in started. One
+    /// more means that another copy of Kitban signed out.
+    sign_outs: u64,
     /// The same token for calls in the background, which may refresh it.
     shared_token: Option<Arc<SharedToken>>,
     /// Takes over and stores each refreshed token, whatever becomes of the call
@@ -170,6 +173,7 @@ impl Session {
             unsaved_settings,
             today,
             token: None,
+            sign_outs: 0,
             shared_token: None,
             saver: Task::ready(()),
             stage: Stage::Working("Checking your sign-in"),
@@ -195,6 +199,8 @@ impl Session {
 
     /// Picks up the sign-in from the last run, if there is one.
     fn restore(&mut self, cx: &mut Context<Self>) {
+        // Before the sign-in is read, so that a sign-out between the two shows.
+        self.sign_outs = self.sign_outs_now();
         let stored = cx.read_credentials(CREDENTIAL);
         self.task = cx.spawn(async move |this, cx| {
             // A missing or locked credential store means signing in again.
@@ -266,7 +272,12 @@ impl Session {
         self.task = cx.spawn(async move |this, cx| {
             let result = approve(&this, github, access, cx).await;
             this.update(cx, |this, cx| match result {
+                // More access for an account another copy signed out meanwhile.
+                Ok(_) if this.token.is_some() && this.sign_outs != this.sign_outs_now() => {
+                    this.signed_out_elsewhere(cx);
+                }
                 Ok(token) => {
+                    this.sign_outs = this.sign_outs_now();
                     this.store(&token, cx);
                     this.set_token(token, cx);
                     this.open_or_choose(cx);
@@ -295,16 +306,46 @@ impl Session {
     /// Forgets the account and everything kept from it.
     fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.chosen.clear();
-        let removed = self.files.projects.as_ref().map(ProjectsFile::remove);
-        let problem = removed.and_then(Result::err).map(|error| {
-            format!("Your projects could not be removed from this computer: {error}").into()
-        });
+        let mut problems = vec![];
+        if let Some(sign_out) = self.files.projects.as_ref().map(ProjectsFile::sign_out) {
+            if let Err(error) = sign_out.removed {
+                problems.push(format!(
+                    "Your projects could not be removed from this computer: {error}"
+                ));
+            }
+            if let Err(error) = sign_out.recorded {
+                problems.push(format!(
+                    "Another open copy of Kitban may keep your projects on this computer: {error}"
+                ));
+            }
+        }
+        let problem = (!problems.is_empty()).then(|| problems.join(" ").into());
         self.end_sign_in(problem, cx);
+    }
+
+    fn sign_outs_now(&self) -> u64 {
+        self.files
+            .projects
+            .as_ref()
+            .map_or(0, ProjectsFile::sign_outs)
+    }
+
+    /// Follows a sign-out in another copy of Kitban. The stored sign-in is left
+    /// alone, because it may be a later one from that copy.
+    fn signed_out_elsewhere(&mut self, cx: &mut Context<Self>) {
+        self.chosen.clear();
+        let reason = "You signed out in another copy of Kitban, so this one is signed out too.";
+        self.leave(Some(reason.into()), cx);
     }
 
     /// Goes back to the sign-in screen. The chosen projects stay chosen.
     fn end_sign_in(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
         cx.delete_credentials(CREDENTIAL).detach_and_log_err(cx);
+        self.leave(reason, cx);
+    }
+
+    /// Shows the sign-in screen and drops what the account loaded.
+    fn leave(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
         let lost: Vec<_> = self
             .moves
             .drain(..)
@@ -391,7 +432,9 @@ impl Session {
             }
         };
         self.show(Stage::Open(shell), cx);
-        self.keep_projects();
+        if !self.keep_projects(cx) {
+            return;
+        }
         self.show_loaded(cx);
 
         // Refreshes the token once, before the loaders share it.
@@ -490,7 +533,9 @@ impl Session {
         }
         if self.loading.is_empty() {
             self.states_read.clear();
-            self.keep_projects();
+            if !self.keep_projects(cx) {
+                return;
+            }
         }
         self.show_loaded(cx);
     }
@@ -566,8 +611,8 @@ impl Session {
                 if change.status.is_some() {
                     self.check_state(change.item, cx);
                 }
-                if self.moves.is_empty() {
-                    self.keep_projects();
+                if self.moves.is_empty() && !self.keep_projects(cx) {
+                    return;
                 }
             }
             Err(error) => {
@@ -641,8 +686,7 @@ impl Session {
         if !self.loading.is_empty() {
             self.states_read.push((reference, closed));
         }
-        if changed {
-            self.keep_projects();
+        if changed && self.keep_projects(cx) {
             self.show_loaded(cx);
         }
     }
@@ -683,24 +727,31 @@ impl Session {
         }
     }
 
-    /// Keeps the open projects for the next launch.
-    fn keep_projects(&mut self) {
+    /// Keeps the open projects for the next launch. Returns `false` if another
+    /// copy of Kitban signed out, which signs this one out instead.
+    fn keep_projects(&mut self, cx: &mut Context<Self>) -> bool {
         // What is ticked there counts once the user opens it.
         if matches!(self.stage, Stage::Choosing(_)) {
-            return;
+            return true;
         }
         let Some(file) = &self.files.projects else {
-            return;
+            return true;
         };
         let projects = OpenProjects {
             chosen: self.chosen.clone(),
             loaded: self.loaded.clone(),
         };
-        if let Err(error) = file.save(&projects) {
-            self.report(format!(
+        match file.save(&projects, self.sign_outs) {
+            Ok(()) => {}
+            Err(SaveError::SignedOut) => {
+                self.signed_out_elsewhere(cx);
+                return false;
+            }
+            Err(SaveError::Io(error)) => self.report(format!(
                 "Your projects were not kept for the next launch: {error}"
-            ));
+            )),
         }
+        true
     }
 
     fn show_loaded(&self, cx: &mut Context<Self>) {

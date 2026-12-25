@@ -556,18 +556,11 @@ fn name_of(path: &Path) -> Option<String> {
     Some(path.file_name()?.to_string_lossy().into_owned())
 }
 
-/// Replaces a file, after any other copy of Kitban that is doing so. A crash or
-/// a power cut cannot leave half a file.
-pub(crate) fn replace(path: &Path, content: &[u8], lock_wait: Duration) -> io::Result<()> {
-    let _lock = lock(path, lock_wait)?;
-    replace_locked(path, |draft| write_to_disk(draft, content))
-}
-
 /// Keeps other copies of Kitban from saving the file at `path` until the result
 /// is dropped. The lock is on an empty file beside it, which stays there, because
 /// a save swaps the file itself for another. `None` means that there is no way to
 /// lock it, where saving without a lock is better than not saving.
-fn lock(path: &Path, wait: Duration) -> io::Result<Option<fs::File>> {
+pub(crate) fn lock(path: &Path, wait: Duration) -> io::Result<Option<fs::File>> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -611,7 +604,10 @@ pub(crate) fn draft_of(path: &Path) -> PathBuf {
 
 /// Has `write` fill a file beside the old one, and swaps it in if that worked. The
 /// caller holds the lock.
-fn replace_locked(path: &Path, write: impl FnOnce(fs::File) -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn replace_locked(
+    path: &Path,
+    write: impl FnOnce(fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     let draft = draft_of(path);
     // One may be left from a crash. It may also be a link, and writing through
     // that would change another file.
@@ -623,7 +619,7 @@ fn replace_locked(path: &Path, write: impl FnOnce(fs::File) -> io::Result<()>) -
     fs::rename(draft, path)
 }
 
-fn write_to_disk(mut file: fs::File, content: &[u8]) -> io::Result<()> {
+pub(crate) fn write_to_disk(mut file: fs::File, content: &[u8]) -> io::Result<()> {
     file.write_all(content)?;
     // Some file systems can keep the rename but lose content not yet on disk.
     file.sync_all()
@@ -1347,7 +1343,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("settings.json");
         fs::create_dir(folder.path().join("settings.json.lock")).unwrap();
-        replace(&path, b"new", LOCK_WAIT).unwrap();
+        assert!(lock(&path, LOCK_WAIT).unwrap().is_none());
+        replace_locked(&path, |draft| write_to_disk(draft, b"new")).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
     }
 
