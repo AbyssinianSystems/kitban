@@ -588,11 +588,11 @@ fn settings_lost_while_open_are_saved_again(cx: &mut TestAppContext) {
             None => std::fs::remove_file(&path).unwrap(),
         }
         click(cx, window, "Color");
-        let columns = json!({"backlog": "Todo"});
-        assert_eq!(
-            read_json(&path),
-            json!({"columns": columns, "icons": "color"})
-        );
+        let mut saved = json!({"columns": {"backlog": "Todo"}, "icons": "color"});
+        if now.is_some() {
+            saved["old_settings"] = "settings.json.bad".into();
+        }
+        assert_eq!(read_json(&path), saved);
         let backup = std::fs::read_to_string(folder.path().join("settings.json.bad")).ok();
         assert_eq!(backup.as_deref(), now);
     }
@@ -613,6 +613,12 @@ fn unreadable_settings_are_reported_and_left_alone(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ oops");
 }
 
+/// What the window says once an unreadable settings file is gone.
+fn kept_in(backup: &Path) -> String {
+    let place = backup.display();
+    format!("Your old settings could not be read. They were kept in {place}")
+}
+
 #[gpui_kit::test]
 fn changing_a_setting_keeps_a_copy_of_unreadable_settings(cx: &mut TestAppContext) {
     let broken = r#"{"columns": {"Backlog": "Todo"}"#;
@@ -625,10 +631,6 @@ fn changing_a_setting_keeps_a_copy_of_unreadable_settings(cx: &mut TestAppContex
     click(cx, window, "show-settings");
     click(cx, window, "Color");
     let backup = folder.path().join("settings.json.bad");
-    let kept_in = |backup: &Path| {
-        let place = backup.display();
-        format!("Your old settings could not be read. They were kept in {place}")
-    };
     assert_eq!(problems(cx, window), kept_in(&backup));
 
     click(cx, window, "Solid");
@@ -683,6 +685,77 @@ fn settings_mended_after_a_failed_save_are_kept(cx: &mut TestAppContext) {
         read_json(&path),
         json!({"columns": columns, "icons": "color"})
     );
+}
+
+#[gpui_kit::test]
+fn a_copy_from_a_failed_save_is_named_after_the_original_is_deleted(cx: &mut TestAppContext) {
+    let broken = r#"{"columns": {"Backlog": "Todo"}"#;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    std::fs::write(&path, broken).unwrap();
+    let files = with_settings(SettingsFile::new(&path));
+    let window = open_with(cx, &stand_in(vec![]), files);
+    click(cx, window, "sample");
+    click(cx, window, "show-settings");
+
+    // A folder where a save writes its draft makes the save fail.
+    let draft = folder.path().join("settings.json.new");
+    std::fs::create_dir(&draft).unwrap();
+    click(cx, window, "Color");
+    std::fs::remove_file(&path).unwrap();
+    // The copy is all there is now, so another failure names it too.
+    click(cx, window, "Solid");
+    let backup = folder.path().join("settings.json.bad");
+    let problem = problems(cx, window);
+    assert!(problem.starts_with("Your settings were not saved: "));
+    assert!(problem.ends_with(&kept_in(&backup)), "{problem}");
+    std::fs::remove_dir(&draft).unwrap();
+
+    for icons in ["Color", "Solid"] {
+        click(cx, window, icons);
+        assert_eq!(problems(cx, window), kept_in(&backup));
+    }
+    assert_eq!(read_json(&path)["icons"], "solid");
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), broken);
+}
+
+#[gpui_kit::test]
+fn every_open_copy_names_where_unreadable_settings_went(cx: &mut TestAppContext) {
+    // Whether a save in the second window failed before the first one saved.
+    for failed_before in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        std::fs::write(&path, r#"{"columns": {"Backlog": "Todo"}"#).unwrap();
+        let files = with_settings(SettingsFile::new(&path));
+        let server = stand_in(vec![]);
+        let [first, second] = [(); 2].map(|()| {
+            let window = open_with(cx, &server, files.clone());
+            click(cx, window, "sample");
+            click(cx, window, "show-settings");
+            window
+        });
+        if failed_before {
+            let draft = folder.path().join("settings.json.new");
+            std::fs::create_dir(&draft).unwrap();
+            send_in_review_to_in_progress(cx, second);
+            assert!(problems(cx, second).starts_with("Your settings were not saved: "));
+            std::fs::remove_dir(&draft).unwrap();
+        }
+
+        let backup = folder.path().join("settings.json.bad");
+        click(cx, first, "Color");
+        assert_eq!(problems(cx, first), kept_in(&backup));
+        send_in_review_to_in_progress(cx, second);
+        assert_eq!(problems(cx, second), kept_in(&backup));
+        let saved = read_json(&path);
+        assert_eq!(saved["icons"], "color");
+        assert_eq!(saved["columns"]["in review"], "In progress");
+
+        // One that opens later has nothing to be told.
+        let third = open_with(cx, &server, files);
+        click(cx, third, "sample");
+        assert!(!shows(cx, third, "problems"));
+    }
 }
 
 #[gpui_kit::test]

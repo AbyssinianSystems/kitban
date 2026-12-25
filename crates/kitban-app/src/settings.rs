@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use std::{fs, io, thread};
+use std::{fmt, fs, io, thread};
 
 use kitban_core::{ColumnKey, ColumnMap, ColumnOrder, ColumnPlacement};
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     column_order: Vec<String>,
     icons: SavedIcons,
+    /// The name of the copy that has the old settings, if this file replaced one
+    /// that Kitban could not read. It tells other open copies of Kitban where
+    /// those went, and sets a replaced file apart from one the user mended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    old_settings: Option<String>,
     /// Fields from a newer Kitban, kept so that saving does not drop them.
     #[serde(flatten)]
     unknown: Map<String, Value>,
@@ -50,6 +55,7 @@ impl Settings {
             columns: saved_columns(columns),
             column_order: saved_order(column_order),
             icons: SavedIcons::Known(icons),
+            old_settings: None,
             unknown: Map::new(),
         }
     }
@@ -197,6 +203,10 @@ pub struct UnsavedChanges {
     /// The settings file as last read or saved, to notice what another copy of
     /// Kitban saves after a change failed.
     seen: Settings,
+    /// What the file had at the last look, if Kitban could not read it.
+    unreadable: Option<Vec<u8>>,
+    /// Where the old settings are, until a save that works returns it.
+    backup: Option<PathBuf>,
 }
 
 impl UnsavedChanges {
@@ -206,6 +216,16 @@ impl UnsavedChanges {
             changes: vec![],
             given_up: vec![],
             seen,
+            unreadable: None,
+            backup: None,
+        }
+    }
+
+    /// None yet, with a file that could not be read at launch.
+    pub fn after_unreadable(file: Unreadable) -> Self {
+        Self {
+            unreadable: Some(file.content),
+            ..Self::default()
         }
     }
 
@@ -243,6 +263,20 @@ impl UnsavedChanges {
     }
 }
 
+/// A settings file that Kitban could not read.
+#[derive(Debug)]
+pub struct Unreadable {
+    /// What is in it, or nothing if not even that could be read.
+    content: Vec<u8>,
+    error: io::Error,
+}
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
 /// The settings file on this computer.
 #[derive(Clone, Debug)]
 pub struct SettingsFile {
@@ -266,24 +300,48 @@ impl SettingsFile {
     }
 
     /// Reads the settings, which are the defaults before the first save.
-    pub fn load(&self) -> io::Result<Settings> {
+    pub fn load(&self) -> Result<Settings, Unreadable> {
         Ok(self.read()?.unwrap_or_default())
     }
 
     /// Reads the settings, or `None` if there is no file.
-    fn read(&self) -> io::Result<Option<Settings>> {
-        let text = match fs::read(&self.path) {
+    fn read(&self) -> Result<Option<Settings>, Unreadable> {
+        let content = match fs::read(&self.path) {
+            Ok(content) => content,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            text => text?,
+            Err(error) => {
+                let content = vec![];
+                return Err(Unreadable { content, error });
+            }
         };
-        Ok(Some(serde_json::from_slice(&text)?))
+        serde_json::from_slice(&content)
+            .map(Some)
+            .map_err(|error| Unreadable {
+                content,
+                error: error.into(),
+            })
+    }
+
+    /// Where the old settings are, if another copy of Kitban replaced a file that
+    /// had `unreadable` with one that has `saved`. `None` if the user mended it.
+    fn replaced_by_another(&self, saved: &Settings, unreadable: &[u8]) -> Option<PathBuf> {
+        let name = saved.old_settings.as_ref()?;
+        let backup = self.path.with_file_name(name);
+        let kept = fs::read(&backup).ok()?;
+        // A mended file can still have the name from an earlier replacement.
+        let named_before = unreadable
+            .windows(name.len().max(1))
+            .any(|part| part == name.as_bytes());
+        (kept == unreadable || !named_before).then_some(backup)
     }
 
     /// Makes `change`, and those in `unsaved` that no newer choice replaced, to
     /// the settings in the file as they are now, which another copy of Kitban
-    /// may have saved. Other copies wait until this is done. If the file is missing or unreadable, they are made to
-    /// `held` instead, after a backup of an unreadable one. Returns where that
-    /// backup is, if the file was replaced. After an error, `unsaved` has
+    /// may have saved. Other copies wait until this is done. If the file is
+    /// missing or unreadable, they are made to `held` instead, after a backup of
+    /// an unreadable one. Returns where that backup is once the unreadable file
+    /// is gone, also if an earlier call made it or another copy of Kitban did,
+    /// but not if the user mended the file. After an error, `unsaved` has
     /// `change` too.
     pub fn change(
         &self,
@@ -293,39 +351,48 @@ impl SettingsFile {
     ) -> io::Result<Option<PathBuf>> {
         let lock = lock(&self.path, self.lock_wait);
         let saved = self.read();
-        if let Ok(Some(saved)) = &saved {
-            unsaved.see(saved, &held);
+        match &saved {
+            Ok(Some(saved)) => {
+                unsaved.see(saved, &held);
+                if let Some(content) = unsaved.unreadable.take() {
+                    unsaved.backup = self.replaced_by_another(saved, &content);
+                }
+            }
+            Ok(None) => {}
+            Err(file) => unsaved.unreadable = Some(file.content.clone()),
         }
         // The user picked this one just now, so it is the newest.
         unsaved.forget_given_up(&change);
         unsaved.changes.push(change);
         let _lock = lock?;
-        let (mut settings, backup) = match saved {
-            Ok(saved) => (saved.unwrap_or_else(|| held.clone()), None),
-            Err(_) => {
-                let backup = self.back_up().map_err(|error| {
-                    let problem = format!("the unreadable file could not be backed up: {error}");
-                    io::Error::new(error.kind(), problem)
-                })?;
-                (held.clone(), backup)
-            }
-        };
-        settings.apply_all(&unsaved.changes);
-        match (self.save(&settings), backup) {
-            (Ok(()), backup) => {
-                unsaved.changes.clear();
-                unsaved.see(&settings, &held);
-                Ok(backup)
-            }
-            (Err(error), None) => Err(error),
-            (Err(error), Some(backup)) => {
-                let problem = format!(
-                    "{error}. The unreadable file is still there, with a copy in {}",
-                    backup.display()
-                );
-                Err(io::Error::new(error.kind(), problem))
-            }
+        let still_there = saved.is_err();
+        if still_there {
+            unsaved.backup = self.back_up().map_err(|error| {
+                let problem = format!("the unreadable file could not be backed up: {error}");
+                io::Error::new(error.kind(), problem)
+            })?;
         }
+        let mut settings = saved.ok().flatten().unwrap_or_else(|| Settings {
+            old_settings: unsaved.backup.as_deref().and_then(name_of),
+            ..held.clone()
+        });
+        settings.apply_all(&unsaved.changes);
+        if let Err(error) = self.save(&settings) {
+            let Some(backup) = &unsaved.backup else {
+                return Err(error);
+            };
+            let place = backup.display();
+            let problem = if still_there {
+                format!("{error}. The unreadable file is still there, with a copy in {place}")
+            } else {
+                format!("{error}. Your old settings could not be read. They were kept in {place}")
+            };
+            return Err(io::Error::new(error.kind(), problem));
+        }
+        unsaved.changes.clear();
+        unsaved.see(&settings, &held);
+        unsaved.unreadable = None;
+        Ok(unsaved.backup.take())
     }
 
     fn save(&self, settings: &Settings) -> io::Result<()> {
@@ -371,6 +438,10 @@ impl SettingsFile {
         }
         Ok(Some(path))
     }
+}
+
+fn name_of(path: &Path) -> Option<String> {
+    Some(path.file_name()?.to_string_lossy().into_owned())
 }
 
 /// Replaces a file, after any other copy of Kitban that is doing so. A crash or
@@ -852,6 +923,38 @@ mod tests {
         assert_eq!(fs::read_to_string(copy).unwrap(), unreadable);
         assert_eq!(file.load().unwrap().icons(), IconSet::Color);
         assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+    }
+
+    #[test]
+    fn only_a_replacement_since_the_last_look_leads_to_a_copy() {
+        let mended = r#"{"icons": "solid", "old_settings": "settings.json.bad"}"#;
+        let broken = &mended[..mended.len() - 1];
+        for (at_launch, kept, named) in [
+            // The name is from an earlier replacement, and the user mended the rest.
+            (broken, Some("{ earlier"), false),
+            // That earlier copy was deleted, so its name was free for this one.
+            (broken, Some(broken), true),
+            // The user changed the file, but it was still broken when replaced.
+            ("{ oops", Some("{ still"), true),
+            // The user deleted the copy.
+            ("{ oops", None, false),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("settings.json");
+            let backup = folder.path().join("settings.json.bad");
+            let file = SettingsFile::new(&path);
+            fs::write(&path, at_launch).unwrap();
+            let mut unsaved = UnsavedChanges::after_unreadable(file.load().unwrap_err());
+            if let Some(kept) = kept {
+                fs::write(&backup, kept).unwrap();
+            }
+            fs::write(&path, mended).unwrap();
+            let icons = SettingChange::Icons(IconSet::Color);
+            let found = file
+                .change(icons, &mut unsaved, Settings::default())
+                .unwrap();
+            assert_eq!(found, named.then_some(backup), "{at_launch} {kept:?}");
+        }
     }
 
     #[test]

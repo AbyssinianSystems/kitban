@@ -83,7 +83,7 @@ pub struct Session {
     column_order: ColumnOrder,
     /// Why the settings could not be read or kept.
     settings_error: Option<SharedString>,
-    /// Copies of unreadable settings files that a save has replaced. Named on
+    /// Copies of unreadable settings files that are gone. Named on
     /// screen until Kitban closes, because nothing else leads to them.
     settings_backups: Vec<PathBuf>,
     /// What the user set since the last save that worked.
@@ -144,11 +144,15 @@ enum Stage {
 impl Session {
     pub fn new(github: GitHub, files: Files, today: Date, cx: &mut Context<Self>) -> Self {
         let loaded = files.settings.as_ref().map(SettingsFile::load).transpose();
-        let (settings, settings_error) = match loaded {
-            Ok(settings) => (settings.unwrap_or_default(), None),
-            Err(error) => {
-                let problem = format!("Your settings could not be read: {error}");
-                (Settings::default(), Some(problem.into()))
+        let (settings, unsaved_settings, settings_error) = match loaded {
+            Ok(settings) => {
+                let settings = settings.unwrap_or_default();
+                (settings.clone(), UnsavedChanges::new(settings), None)
+            }
+            Err(file) => {
+                let problem = format!("Your settings could not be read: {file}");
+                let unsaved = UnsavedChanges::after_unreadable(file);
+                (Settings::default(), unsaved, Some(problem.into()))
             }
         };
         settings.icons().apply(cx);
@@ -163,7 +167,7 @@ impl Session {
             column_order: settings.column_order(),
             settings_error,
             settings_backups: vec![],
-            unsaved_settings: UnsavedChanges::new(settings),
+            unsaved_settings,
             today,
             token: None,
             shared_token: None,
