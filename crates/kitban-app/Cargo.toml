@@ -24,7 +24,7 @@ ureq = { version = "3", features = ["json"] }
 
 # Tells which sign-in session of a user Kitban runs in.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_RemoteDesktop"] }
+windows-sys = { version = "0.101", features = ["Win32_System_RemoteDesktop"] }
 
 [build-dependencies]
 embed-resource = "3"
@@ -34,7 +34,7 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
