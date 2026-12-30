@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Every line that uses release-workflows names the same commit, and nothing
       # banned is used.
-      - uses: AbyssinianSystems/release-workflows/check-project@f263b44ed3dfff800798ba3a0fbf21e1df7a1a9e # v1.2.1
+      - uses: AbyssinianSystems/release-workflows/check-project@01a2267ba25880e5e8275a3accefd6fbc5179844 # v1.3.0
       # Before the cache is restored: see the script.
       - name: System packages and settings
         shell: bash
